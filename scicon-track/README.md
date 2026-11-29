@@ -259,13 +259,15 @@ All behaviour is controlled by YAML files in `scicon-track/config/`.  No code ch
 distinct models every run (used for OpenRouter, which hosts multiple
 models behind a single provider).
 
-Current bimonthly roster is **7 frontier models + 3 controls** (10 total).
+Current bimonthly roster is **6 frontier models + 3 controls** (9 total).
+Claude Opus 5.5 is paused from scheduled runs (cost) and queried manually
+via `scripts/bulk_query_new_models.py --providers claude`.
 Controls are all open-weight, frontier models as of the start of the study
 running alongside the primary panel for comparison:
 
 | Role | Models |
 |------|--------|
-| Primary | GPT-6 Sol, Claude Opus 5.5, Gemini 3.8 Flash, DeepSeek-V4.1-Flash, Kimi K3, GLM-5.3, Qwen3.8-max |
+| Primary | GPT-6.2 Sol, Gemini 4 Neon, DeepSeek-V4.1-Flash, Kimi K3.1 Pro, GLM-5.3, Qwen4 Max |
 | Control | DeepSeek-V4-Flash-0731, Qwen3.8 27B, MiniMax M3 |
 
 ```yaml
@@ -276,25 +278,25 @@ model_abstentions:                  # refused every attempt; skipped on future r
   claude-opus-5-5: [...]            # 5 DOIs (see note below)
 
 default_models:
-  openai: gpt-6.1-sol
-  claude: claude-opus-5-5
-  gemini: gemini-3.8-flash
+  openai: gpt-6.2-sol
+  # claude: claude-opus-5-5     # paused (cost); query manually
+  gemini: gemini-4-neon
   azure:
     - DeepSeek-V4.1-Flash          # Azure Foundry Chat Completions
     - DeepSeek-V4-Flash-0731       # control
   openrouter:                      # one provider, several models
-    - moonshotai/kimi-k3           # Kimi K3
+    - moonshotai/kimi-k3.1-pro     # Kimi K3.1 Pro
     - z-ai/glm-5.3                 # GLM-5.3
-    - qwen/qwen3.8-max             # Qwen3.8-max
+    - qwen/qwen4-max               # Qwen4 Max
     - qwen/qwen3.8-27b             # control
     - minimax/minimax-m3           # control
 
 # OpenRouter key assignment (single sequential query lane — not concurrent):
 openrouter_base_model_lane:        # OPENROUTER_API_KEY_BASE_MODEL
   - z-ai/glm-5.3
-  - qwen/qwen3.8-max
+  - qwen/qwen4-max
 openrouter_generic_lane:           # OPENROUTER_API_KEY
-  - moonshotai/kimi-k3             # first among this key's models
+  - moonshotai/kimi-k3.1-pro       # first among this key's models
   - qwen/qwen3.8-27b               # control
   - minimax/minimax-m3             # control
 
@@ -325,11 +327,11 @@ lane, models — and DOIs within a model — are queried strictly sequentially:
   one OpenRouter request in flight, to avoid 402/429 in-flight storms).
   Per-model key still follows YAML membership:
   `openrouter_base_model_lane` → **`OPENROUTER_API_KEY_BASE_MODEL`**
-  (GLM-5.3, Qwen3.8-max); everything else → **`OPENROUTER_API_KEY`**
-  (Kimi K3, Qwen3.8-27B, MiniMax M3). Run order is base list then generic list.
-- `salame_openai` — OpenAI GPT (`gpt-6.1-sol`) on
-  **`SALAME_AZURE_OPENAI_KEY`** +
-  **`SALAME_OPENAI_BASE_URL`** (no fallback; the lane errors
+  (GLM-5.3, Qwen4 Max); everything else → **`OPENROUTER_API_KEY`**
+  (Kimi K3.1 Pro, Qwen3.8-27B, MiniMax M3). Run order is base list then generic list.
+- `cos_openai` — OpenAI GPT (`gpt-6.2-sol`) on
+  **`COS_SEARCH_AUDIT_KEY`** +
+  **`COS_SEARCH_AUDIT_BASE_URL`** (no fallback; the lane errors
   if either is unset).
 - `azure_openai` — DeepSeek-V4.1-Flash, then DeepSeek-V4-Flash-0731 (control).
   Models in `azure_openai_key_models` (DeepSeek-V4.1-Flash) use
@@ -338,7 +340,7 @@ lane, models — and DOIs within a model — are queried strictly sequentially:
 - `azure_anthropic` — Claude on Azure Foundry
   (`AZURE_ANTHROPIC_API_KEY`, `AZURE_ANTHROPIC_BASE_URL`,
   `AZURE_ANTHROPIC_RESOURCE_NAME`).
-- `gemini` — `gemini-3.8-flash` (Vertex AI / Google env vars).
+- `gemini` — `gemini-4-neon` (Vertex AI / Google env vars; `high` thinking).
 
 A single `SciConHarness` instance is never called concurrently (it mutates
 per-instance state, e.g. the OpenRouter sticky-routing `session_id`, right

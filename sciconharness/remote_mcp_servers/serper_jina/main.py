@@ -396,7 +396,9 @@ def _execute_paginated_serper_search(
         # If API returns fewer results than expected, it means there are no more results available
         # Stop pagination in this case (works for both first and subsequent pages)
         # Note: Serper typically returns 10 results per page, so we check if we got fewer than expected
-        if len(page_organic) < 10:  # Serper typically returns 10 results per page
+        # Results dropped as unresolvable Google goto links still count (serper_apis).
+        raw_page_count = len(page_organic) + int(page_result.get("unresolvedLinksDropped") or 0)
+        if raw_page_count < 10:  # Serper typically returns 10 results per page
             logger.info("Page %d returned %d results (less than expected 10), stopping pagination (have %d/%d filtered results)", 
                       page, len(page_organic), len(all_filtered_items), requested_num_results)
             total_fetched += len(page_organic)

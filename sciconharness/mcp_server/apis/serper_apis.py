@@ -1,7 +1,9 @@
 import json
 import logging
 import os
+import re
 import sys
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
@@ -108,8 +110,139 @@ class WebpageContentResponse(TypedDict, total=False):
     credits: int
 
 
-@cached()
+# ── Google "goto" links (/resolve) ────────────────────────────────────────────
+# Since 2026-10-30 Google may return result links as google.com/goto?url=...
+# redirects instead of real URLs (Serper resolves only the top 3). Serper's
+# free /resolve endpoint takes the whole search response and returns it with
+# real URLs; if some links aren't ready it includes ``retryAfter`` (seconds).
+# See https://serper.dev/google-links. When every link is already real (the
+# usual case), no /resolve call is made.
+SERPER_RESOLVE_URL = "https://google.serper.dev/resolve"
+RESOLVE_MAX_CALLS = int(os.getenv("SERPER_RESOLVE_MAX_CALLS", 4))
+RESOLVE_MAX_WAIT_S = float(os.getenv("SERPER_RESOLVE_MAX_WAIT_S", 120))
+RESOLVE_TIMEOUT_S = float(os.getenv("SERPER_RESOLVE_TIMEOUT_S", 90))
+_GOOGLE_GOTO_RE = re.compile(r"^https?://(?:www\.)?google\.[a-z.]+/goto\?", re.I)
+
+
+def is_google_goto_link(link: object) -> bool:
+    """True if *link* is an unresolved Google redirect (google.com/goto?url=...)."""
+    return isinstance(link, str) and bool(_GOOGLE_GOTO_RE.match(link))
+
+
+def count_google_goto_links(obj: object) -> int:
+    """Count unresolved Google goto links anywhere in a (nested) response."""
+    if isinstance(obj, dict):
+        return sum(count_google_goto_links(v) for v in obj.values())
+    if isinstance(obj, list):
+        return sum(count_google_goto_links(v) for v in obj)
+    return 1 if is_google_goto_link(obj) else 0
+
+
+def _strip_google_goto_links(obj: object) -> object:
+    """Drop list entries (results, sitelinks, PAA items) whose ``link`` is still a
+    goto redirect, and any other string field holding one. Such links can't be
+    checked by the clean-room URL filter or fetched, so they are not shown."""
+    if isinstance(obj, dict):
+        return {
+            k: _strip_google_goto_links(v)
+            for k, v in obj.items()
+            if not is_google_goto_link(v)
+        }
+    if isinstance(obj, list):
+        return [
+            _strip_google_goto_links(v)
+            for v in obj
+            if not (isinstance(v, dict) and is_google_goto_link(v.get("link")))
+            and not is_google_goto_link(v)
+        ]
+    return obj
+
+
+def resolve_google_links(result: dict, api_key: str) -> dict:
+    """Return *result* with Google goto links replaced by real URLs via /resolve.
+
+    No-op (no HTTP call) when the response has no goto links. Honors
+    ``retryAfter`` up to RESOLVE_MAX_CALLS calls / RESOLVE_MAX_WAIT_S seconds of
+    waiting. Errors are logged and the best response so far is returned; the
+    caller decides what to do with any links that are still unresolved.
+    """
+    pending = count_google_goto_links(result)
+    if not pending:
+        return result
+    headers = {"X-API-KEY": api_key, "Content-Type": "application/json"}
+    waited = 0.0
+    for call in range(1, RESOLVE_MAX_CALLS + 1):
+        logger.info("Serper /resolve call %d: %d goto link(s) pending", call, pending)
+        try:
+            resp = requests.post(
+                SERPER_RESOLVE_URL, headers=headers, json=result, timeout=RESOLVE_TIMEOUT_S
+            )
+            if resp.status_code != 200:
+                logger.warning("Serper /resolve failed (%s): %s", resp.status_code, resp.text[:200])
+                return result
+            resolved = resp.json()
+        except (requests.exceptions.RequestException, ValueError) as e:
+            logger.warning("Serper /resolve error: %s", e)
+            return result
+        retry_after = resolved.pop("retryAfter", None)
+        result = resolved
+        pending = count_google_goto_links(result)
+        if not pending:
+            return result
+        if not retry_after or call == RESOLVE_MAX_CALLS:
+            break
+        delay = float(retry_after)
+        if waited + delay > RESOLVE_MAX_WAIT_S:
+            break
+        logger.info("Serper /resolve: %d link(s) not ready; retrying in %.0fs", pending, delay)
+        time.sleep(delay)
+        waited += delay
+    logger.warning("Serper /resolve: %d goto link(s) still unresolved", pending)
+    return result
+
+
+class _UnresolvedGoogleLinks(Exception):
+    """Raised inside the cached search so partly-unresolved results aren't cached."""
+
+    def __init__(self, result: dict):
+        super().__init__("unresolved Google goto links")
+        self.result = result
+
+
 def search_serper(
+    query: str,
+    gl: str = "us",
+    hl: str = "en",
+    search_type: str = "search",  # Can be "search", "places", "news", "images"
+    page: Optional[int] = None,  # Page number (1-indexed).
+    api_key: str = None,
+) -> SearchResponse:
+    """Serper web search with real result URLs (see ``_search_serper_resolved``).
+
+    Fully resolved responses are cached. If some Google goto links still can't
+    be resolved, those entries are dropped and the response is returned
+    uncached, so a later identical search tries /resolve again.
+    """
+    try:
+        return _search_serper_resolved(
+            query=query, gl=gl, hl=hl, search_type=search_type, page=page, api_key=api_key
+        )
+    except _UnresolvedGoogleLinks as e:
+        stripped = _strip_google_goto_links(e.result)
+        # Lets the client's pagination tell "page shrank because links were
+        # dropped" apart from "Google ran out of results" (tool_execution.py).
+        stripped["unresolvedLinksDropped"] = (
+            len(e.result.get("organic", [])) - len(stripped.get("organic", []))
+        )
+        logger.warning(
+            "Serper search %r page %s: dropped unresolved goto links; %d organic result(s) kept",
+            query[:50], page or 1, len(stripped.get("organic", [])),
+        )
+        return stripped
+
+
+@cached()
+def _search_serper_resolved(
     query: str,
     gl: str = "us",
     hl: str = "en",
@@ -121,6 +254,7 @@ def search_serper(
     Search using Serper.dev API for general web search.
     Fetches a single page of results. If page is None or 1, fetches page 1 (no page parameter).
     If page > 1, includes the page parameter in the request.
+    Google goto redirect links are resolved to real URLs via /resolve.
 
     Args:
         query: Search query string
@@ -167,19 +301,25 @@ def search_serper(
                 f"API request failed with status {response.status_code}: {response.text}"
             )
         result = response.json()
-        
-        organic = result.get("organic", [])
-        logger.debug(f"Serper API returned {len(organic)} results for page {page_num}")
-        
-        return {
-            "searchParameters": result.get("searchParameters", {}),
-            "organic": organic,
-            "knowledgeGraph": result.get("knowledgeGraph"),
-            "peopleAlsoAsk": result.get("peopleAlsoAsk", []),
-            "relatedSearches": result.get("relatedSearches", []),
-        }
     except requests.exceptions.RequestException as e:
         raise Exception(f"Error performing Serper search: {str(e)}")
+
+    # /resolve wants the full, unmodified search response.
+    result = resolve_google_links(result, api_key)
+
+    organic = result.get("organic", [])
+    logger.debug(f"Serper API returned {len(organic)} results for page {page_num}")
+
+    trimmed = {
+        "searchParameters": result.get("searchParameters", {}),
+        "organic": organic,
+        "knowledgeGraph": result.get("knowledgeGraph"),
+        "peopleAlsoAsk": result.get("peopleAlsoAsk", []),
+        "relatedSearches": result.get("relatedSearches", []),
+    }
+    if count_google_goto_links(trimmed):
+        raise _UnresolvedGoogleLinks(trimmed)
+    return trimmed
 
 
 @cached()

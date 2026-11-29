@@ -7,10 +7,10 @@ rerun resumes where the previous one stopped. Models in different providers
 run as concurrent lanes inside one process.
 
 Credentials (this script only; the monthly pipeline is unchanged):
-  openai  gpt-6.1-sol         pipeline default (SALAME_*)
+  openai  gpt-6.2-sol         pipeline default (COS_SEARCH_AUDIT_*)
   claude  claude-opus-5-5     SPI_HAYOUNG_DASHBOARD_AZURE_OPENAI_KEY, via the
                               resource's Foundry /anthropic endpoint
-  gemini  gemini-3.8-flash    pipeline default (Vertex env)
+  gemini  gemini-4-neon       pipeline default (Vertex env)
   azure   DeepSeek-V4.1-Flash pipeline default (azure_openai_key_models)
 
 --key-env / --url-env replace the openai/azure credentials, or (with
@@ -51,9 +51,9 @@ from db.utils import get_eval_dois
 from run_workflow import _env_api_key, _pending_dois_for_model, task_run_queries
 
 NEW_MODELS: dict[str, str] = {
-    "openai": "gpt-6.1-sol",
+    "openai": "gpt-6.2-sol",
     "claude": "claude-opus-5-5",
-    "gemini": "gemini-3.8-flash",
+    "gemini": "gemini-4-neon",
     "azure": "DeepSeek-V4.1-Flash",
 }
 CONFIG_LABEL = "tools_filter"

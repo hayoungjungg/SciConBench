@@ -620,7 +620,7 @@ def task_generate_cochrane_facts_batch(batch: dict, questions: dict) -> None:
 #
 #   openrouter       — all OpenRouter models, strictly one at a time
 #                      (key still chosen per model: BASE_MODEL vs GENERIC)
-#   salame_openai    — OpenAI GPT (SALAME_*)
+#   cos_openai       — OpenAI GPT (COS_SEARCH_AUDIT_*)
 #   azure_openai     — DeepSeek (AZURE_OPENAI_KEY or COCHRANE_DASHBOARD_*,
 #                      per azure_openai_key_models)
 #   azure_anthropic  — Claude on Azure (AZURE_ANTHROPIC_*)
@@ -635,7 +635,7 @@ def task_generate_cochrane_facts_batch(batch: dict, questions: dict) -> None:
 # per-instance state, e.g. the OpenRouter sticky-routing session_id).
 QUERY_LANES: dict[str, tuple[str, ...]] = {
     "openrouter": ("openrouter",),
-    "salame_openai": ("openai",),
+    "cos_openai": ("openai",),
     "azure_openai": ("azure",),
     "azure_anthropic": ("claude",),
     "gemini": ("gemini",),
@@ -673,8 +673,8 @@ def _resolve_query_credentials(
 ) -> tuple[str | None, str | None, str | None]:
     """Return (api_key, base_url, api_version) for a query-stage provider.
 
-    - ``openai`` (GPT): ``SALAME_AZURE_OPENAI_KEY`` /
-      ``SALAME_OPENAI_BASE_URL``, no fallback.
+    - ``openai`` (GPT): ``COS_SEARCH_AUDIT_KEY`` /
+      ``COS_SEARCH_AUDIT_BASE_URL``, no fallback.
     - ``azure`` (DeepSeek): models listed in
       ``azure_openai_key_models`` use ``AZURE_OPENAI_KEY`` /
       ``OPENAI_BASE_URL``; all others use Cochrane Dashboard Azure OpenAI
@@ -690,12 +690,12 @@ def _resolve_query_credentials(
     - Everything else: leave unset so ``create_provider()`` resolves from env.
     """
     if provider == "openai":
-        api_key = _env_api_key("SALAME_AZURE_OPENAI_KEY")
-        base_url = _env_api_key("SALAME_OPENAI_BASE_URL")
+        api_key = _env_api_key("COS_SEARCH_AUDIT_KEY")
+        base_url = _env_api_key("COS_SEARCH_AUDIT_BASE_URL")
         if not api_key or not base_url:
             raise RuntimeError(
-                f"openai/{model}: SALAME_AZURE_OPENAI_KEY and "
-                "SALAME_OPENAI_BASE_URL must both be set"
+                f"openai/{model}: COS_SEARCH_AUDIT_KEY and "
+                "COS_SEARCH_AUDIT_BASE_URL must both be set"
             )
         return api_key, base_url, os.environ.get("OPENAI_API_VERSION")
     if provider == "azure":
@@ -1022,7 +1022,7 @@ async def task_run_queries(
     strictly sequentially (see _run_provider_lane). All OpenRouter models
     share one sequential lane (at most one OpenRouter request in flight);
     per-model keys still follow openrouter_base_model_lane vs generic.
-    Other lanes: salame_openai (GPT on SALAME_*), azure_openai
+    Other lanes: cos_openai (GPT on COS_SEARCH_AUDIT_*), azure_openai
     (DeepSeek), azure_anthropic (Claude on AZURE_ANTHROPIC_*), gemini.
     """
     from config import query_cfg

@@ -102,7 +102,7 @@ class ApiCache:
         cache_key = hashlib.md5(f"{func.__name__}:{kwargs_str}".encode()).hexdigest()
         
         # Log cache key generation for search functions to help debug
-        if func.__name__ in ("search_serper", "search_serper_scholar"):
+        if func.__name__ in ("search_serper", "_search_serper_resolved", "search_serper_scholar"):
             num_results = processed_kwargs.get("num_results", "N/A")
             query_preview = str(processed_kwargs.get("query", ""))[:50]
             logger.debug(f"Cache key for {func.__name__}: query='{query_preview}...', num_results={num_results}, key={cache_key[:16]}...")

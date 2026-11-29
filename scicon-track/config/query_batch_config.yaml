@@ -36,7 +36,7 @@ query_run_months: [2, 4, 6, 8, 10, 12]
 # Models whose stored responses are never graded (stages 10–12) or shown on
 # the dashboard, e.g. a model replaced before its responses were scored.
 excluded_models:
-  - gpt-6-sol    # replaced by gpt-6.1-sol
+  - gpt-6-sol    # replaced by gpt-6.1-sol (itself replaced by gpt-6.2-sol)
 
 # DOIs a model abstains on: it refused every attempt (Anthropic
 # stop_reason=refusal, category bio), so no response is stored and the model
@@ -50,25 +50,26 @@ model_abstentions:
     - 10.1002/14651858.CD016299.pub2
 
 default_models:
-  # Own salame_openai lane on SALAME_AZURE_OPENAI_KEY /
-  # SALAME_OPENAI_BASE_URL.
-  openai: gpt-6.1-sol
+  # Own cos_openai lane on COS_SEARCH_AUDIT_KEY /
+  # COS_SEARCH_AUDIT_BASE_URL (cochraneazureai Azure OpenAI resource).
+  openai: gpt-6.2-sol
   # Paused from scheduled runs (cost) — query manually via
   # scripts/bulk_query_new_models.py --providers claude.
   # claude: claude-opus-5-5
-  gemini: gemini-3.8-flash
+  gemini: gemini-4-neon  # replaced gemini-3.8-flash
   # Azure Foundry Chat Completions (credentials per model — see
   # azure_openai_key_models below). Queried sequentially in the
   # azure_openai lane.
   azure:
     - DeepSeek-V4.1-Flash
     - DeepSeek-V4-Flash-0731  # control
-  # OpenRouter-hosted models — Kimi K3, GLM-5.3, Qwen3.8-max, plus
+  # OpenRouter-hosted models — Kimi K3.1 Pro (replaced Kimi K3), GLM-5.3,
+  # Qwen4 Max (replaced Qwen3.8-max), plus
   # control-scale Qwen3.8-27B and MiniMax M3 (alongside Azure DeepSeek-V4-Flash).
   openrouter:
-    - moonshotai/kimi-k3
+    - moonshotai/kimi-k3.1-pro
     - z-ai/glm-5.3
-    - qwen/qwen3.8-max
+    - qwen/qwen4-max
     - qwen/qwen3.8-27b    # control
     - minimax/minimax-m3  # control
 
@@ -79,9 +80,9 @@ default_models:
 # Pipeline run order = base_model_lane list, then generic_lane list.
 openrouter_base_model_lane:          # OPENROUTER_API_KEY_BASE_MODEL
   - z-ai/glm-5.3
-  - qwen/qwen3.8-max
+  - qwen/qwen4-max
 openrouter_generic_lane:             # OPENROUTER_API_KEY
-  - moonshotai/kimi-k3               # first among this key's models
+  - moonshotai/kimi-k3.1-pro         # first among this key's models
   - qwen/qwen3.8-27b                 # control
   - minimax/minimax-m3               # control
 

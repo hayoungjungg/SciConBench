@@ -40,11 +40,11 @@ KEY_TO_LANE = {
 
 # One model at a time; pair that shared a key runs sequentially here.
 DEFAULT_JOBS = [
-    ("moonshotai/kimi-k3", "OPENROUTER_API_KEY"),
+    ("moonshotai/kimi-k3.1-pro", "OPENROUTER_API_KEY"),
     ("qwen/qwen3.8-27b", "OPENROUTER_API_KEY"),
     ("minimax/minimax-m3", "OPENROUTER_API_KEY"),
     ("z-ai/glm-5.3", "OPENROUTER_API_KEY_BASE_MODEL"),
-    ("qwen/qwen3.8-max", "OPENROUTER_API_KEY_BASE_MODEL"),
+    ("qwen/qwen4-max", "OPENROUTER_API_KEY_BASE_MODEL"),
 ]
 
 

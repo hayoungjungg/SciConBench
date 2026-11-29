@@ -17,7 +17,8 @@ Each monthly run:
      published.
   6. Pushes the merged Parquet back to the same repo.
   7. (Production only) Updates the Hub dataset README with a newest-first
-     monthly changelog entry in a second commit.
+     monthly changelog entry and metadata sizes generated from the uploaded
+     Parquet in a second commit.
 
 Usage
 -----
@@ -306,11 +307,10 @@ class SciConBenchUploader:
                 self._src_config,
                 split=self._src_split,
                 token=self.token,
-                # Appended rows change the Parquet shard's actual size without
-                # updating the dataset card's recorded split sizes (by design —
-                # we intentionally leave YAML sizes untouched), so HF's cached
-                # metadata is stale immediately after every monthly push. Skip
-                # that check rather than failing to load valid data.
+                # Keep old releases and interrupted two-commit uploads
+                # recoverable. update_hub_readme() refreshes these sizes from
+                # the exact uploaded Parquet after every successful monthly
+                # production upload.
                 verification_mode="no_checks",
             )
         except Exception as exc:
@@ -532,14 +532,48 @@ class SciConBenchUploader:
             "Added HuggingFace config %s → %s", self._src_config, glob_path,
         )
 
+    def _update_card_dataset_info(self, card) -> None:
+        """Refresh one config's card metadata from the exact upload Parquet.
+
+        ``datasets`` computes the Arrow byte size and row count in the same
+        format consumed by ``load_dataset`` split verification. Existing
+        metadata for other configs is preserved by ``DatasetInfosDict``.
+        """
+        from datasets.info import DatasetInfosDict
+
+        if not self.output.is_file():
+            raise RuntimeError(
+                "Dataset-card metadata requires the generated Parquet file: "
+                f"{self.output}"
+            )
+
+        local_dataset = load_dataset(
+            "parquet",
+            data_files={self._src_split: str(self.output)},
+            split=self._src_split,
+        )
+        DatasetInfosDict(
+            {self._src_config: local_dataset.info}
+        ).to_dataset_card_data(card.data)
+        split_info = local_dataset.info.splits[self._src_split]
+        logger.info(
+            "Refreshed Hub dataset_info for %s/%s: %d rows, %d bytes.",
+            self._src_config,
+            self._src_split,
+            split_info.num_examples,
+            split_info.num_bytes,
+        )
+
     def update_hub_readme(self, closed_month: str) -> None:
-        """Prepend a newest-first monthly changelog entry on the Hub README.
+        """Update the monthly changelog and exact Parquet metadata on the Hub.
 
         Production only. Runs as a *second* commit after :meth:`upload`.
         The newest month stays as a top-level ``Latest update`` blurb; older
         months move under a collapsible ``Previous updates`` ``<details>``
-        block as compact list items. Re-running the same ``closed_month``
-        replaces that month's entry.
+        block as compact list items. ``dataset_info`` sizes are regenerated
+        from the same local Parquet just uploaded, preventing split-size
+        verification failures. Re-running the same ``closed_month`` replaces
+        that month's entry.
         """
         from huggingface_hub import DatasetCard
 
@@ -573,6 +607,7 @@ class SciConBenchUploader:
             if _month_from_update_line(line) != month_label
         ]
         card.text = _render_changelog(new_line, kept, rest)
+        self._update_card_dataset_info(card)
 
         card.push_to_hub(
             self.repo_id,

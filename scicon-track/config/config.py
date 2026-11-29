@@ -81,7 +81,7 @@ class QueryBatchConfig(BaseModel):
     openrouter_generic_lane: list[str] = []
     # azure (DeepSeek) models deployed on the AZURE_OPENAI_KEY /
     # OPENAI_BASE_URL resource. Every other azure model uses
-    # COCHRANE_DASHBOARD_*. (openai GPT always uses SALAME_*.)
+    # COCHRANE_DASHBOARD_*. (openai GPT always uses COS_SEARCH_AUDIT_*.)
     azure_openai_key_models: list[str] = []
     # Default: every model queries each DOI once. Models listed here are
     # re-queried against the current core + rolling window every run. A
