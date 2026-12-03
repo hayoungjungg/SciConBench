@@ -1,5 +1,6 @@
 """Abstract base class for LLM providers."""
 
+import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,6 +30,10 @@ class LLMProvider(ABC):
         """
         self.model = model
         self.api_key = api_key
+        # Explicit prompt caching: a stable key sent with every request from this provider
+        # instance, so consecutive turns of a tool loop are routed to the same prefix cache.
+        # OpenAI-style APIs read `prompt_cache_key`; providers that ignore it are unaffected.
+        self.prompt_cache_key = f"sciconharness-{uuid.uuid4().hex[:16]}"
     
     @abstractmethod
     def format_tools(self, tools: List[Any]) -> List[Dict[str, Any]]:

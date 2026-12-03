@@ -548,6 +548,11 @@ class AzureChatCompletionsProvider(LLMProvider):
         # DeepSeek-V4: top-level reasoning_effort (Azure rejects thinking/extra_body).
         if self.reasoning_effort:
             api_params["reasoning_effort"] = self.reasoning_effort
+        # Explicit prompt caching key (sent in the body; endpoints cache prefixes automatically).
+        api_params["extra_body"] = {
+            **(api_params.get("extra_body") or {}),
+            "prompt_cache_key": self.prompt_cache_key,
+        }
 
         logger.debug(
             "Azure API call: model=%s, messages=%d, tools=%d, system_prompt_length=%d, "
@@ -583,6 +588,13 @@ class AzureChatCompletionsProvider(LLMProvider):
 
                 text_content, tool_calls, reasoning_content = self._parse_response(
                     response
+                )
+                usage = getattr(response, "usage", None)
+                logger.info(
+                    "Chat usage: prompt_tokens=%s cached_tokens=%s completion_tokens=%s",
+                    getattr(usage, "prompt_tokens", None),
+                    getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None),
+                    getattr(usage, "completion_tokens", None),
                 )
 
                 # Attach reasoning_content so MCPClient can preserve it on the

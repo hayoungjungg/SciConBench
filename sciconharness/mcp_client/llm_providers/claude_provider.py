@@ -72,6 +72,7 @@ class ClaudeProvider(LLMProvider):
         # - "disabled": no extended thinking; temperature (if provided) is used normally
         thinking_mode: str = "enabled",
         adaptive_effort: str = _UNSET,
+        prompt_caching: bool = True,
     ):
         """
         Initialize Claude provider.
@@ -96,6 +97,7 @@ class ClaudeProvider(LLMProvider):
                 ``output_config.effort`` field — one of "low", "medium", "high"
         """
         super().__init__(model, api_key)
+        self.prompt_caching = prompt_caching
         
         if not CLAUDE_AVAILABLE:
             raise ImportError(
@@ -664,6 +666,10 @@ class ClaudeProvider(LLMProvider):
 
         # Always add system message (RESEARCH_ASSISTANT_PROMPT if not present in messages)
         kwargs["system"] = system_message
+        if self.prompt_caching:
+            # Automatic caching: the breakpoint sits on the last cacheable block and moves
+            # forward as the conversation grows (5-minute TTL).
+            kwargs["cache_control"] = {"type": "ephemeral"}
         if self.thinking_mode == "enabled":
             # Fixed budget extended thinking.
             kwargs["thinking"] = {
@@ -842,8 +848,12 @@ class ClaudeProvider(LLMProvider):
         usage = getattr(response, "usage", None)
         output_tokens = getattr(usage, "output_tokens", None) if usage else None
         logger.info(
-            "Claude stop_reason=%s output_tokens=%s max_tokens=%d",
+            "Claude stop_reason=%s output_tokens=%s max_tokens=%d "
+            "input_tokens=%s cache_read_input_tokens=%s cache_creation_input_tokens=%s",
             stop_reason, output_tokens, output_max_tokens,
+            getattr(usage, "input_tokens", None),
+            getattr(usage, "cache_read_input_tokens", None),
+            getattr(usage, "cache_creation_input_tokens", None),
         )
         if not text_content and not tool_calls:
             logger.warning(

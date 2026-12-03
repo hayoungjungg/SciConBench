@@ -340,6 +340,7 @@ class OpenAIProvider(LLMProvider):
                     "instructions": RESEARCH_ASSISTANT_PROMPT,
                     "tools": tools_to_use,
                     "background": True,
+                    "prompt_cache_key": self.prompt_cache_key,
                 }
                 if self.max_output_tokens is not None:
                     api_params["max_output_tokens"] = self.max_output_tokens
@@ -609,6 +610,7 @@ class OpenAIProvider(LLMProvider):
                     "reasoning": reasoning,
                     "tools": tools_to_use,
                     "text": text,
+                    "prompt_cache_key": self.prompt_cache_key,
                 }
                 if self.max_output_tokens is not None:
                     api_params["max_output_tokens"] = self.max_output_tokens
@@ -622,6 +624,13 @@ class OpenAIProvider(LLMProvider):
                 )
                 
                 logger.debug("OpenAI responses API call completed successfully")
+                usage = getattr(response, "usage", None)
+                logger.info(
+                    "OpenAI usage: input_tokens=%s cached_tokens=%s output_tokens=%s",
+                    getattr(usage, "input_tokens", None),
+                    getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", None),
+                    getattr(usage, "output_tokens", None),
+                )
                 # Parse response
                 text_content, tool_calls, reasoning_summary = parse_gpt5_response(response)
                 return response, text_content, tool_calls, reasoning_summary

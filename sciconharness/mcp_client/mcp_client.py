@@ -1,5 +1,6 @@
 """MCP Client for LLM integration."""
 
+import sys
 import json
 import logging
 import os
@@ -143,7 +144,9 @@ class MCPClient:
         server_module = str(self.mcp_server_path.parent.name) + "." + self.mcp_server_path.stem
         
         server_params = StdioServerParameters(
-            command="python",
+            # The current interpreter, not whatever "python" is on PATH (cron's
+            # minimal PATH resolves it to the system Python, which lacks our deps).
+            command=sys.executable,
             args=["-m", server_module, "--transport", "stdio", "--log-level", "warning"],
             env=env,
         )
