@@ -18,9 +18,11 @@ from typing import Dict, Any, Optional, List
 from sciconharness.mcp_client import MCPClient
 from sciconharness.mcp_client.filters.base import BaseResultFilter
 from sciconharness.mcp_client.llm_providers import (
+    AzureChatCompletionsProvider,
     ClaudeProvider,
     GeminiProvider,
     OpenAIProvider,
+    OpenRouterProvider,
     PerplexityProvider,
 )
 from sciconharness.mcp_client.utils import setup_logging_for_run
@@ -36,27 +38,45 @@ def create_provider(
     api_version: Optional[str] = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
+    enable_filtering: Optional[bool] = None,
+    enable_tool_calling: Optional[bool] = None,
 ) -> Any:
     """
     Create and return an LLM provider instance.
     
     Args:
-        provider_name: Provider name ("openai", "gemini", "claude", or "perplexity")
+        provider_name: Provider name ("openai", "gemini", "claude", "perplexity", "azure", or "openrouter")
         model: Model name
         api_key: Optional API key (will try environment variables if not provided)
         base_url: Base URL for Azure OpenAI or Foundry (auto-detects Azure/Foundry mode when provided)
         api_version: API version for Azure OpenAI (default: 2025-04-01-preview)
         temperature: Sampling temperature (0.0 to 1.0 for Claude, 0.0 to 2.0 for Perplexity). If None, uses model default.
         max_tokens: Maximum number of tokens to generate. If None, uses provider default. (Claude and Perplexity)
+        enable_filtering: Whether clean-room result filtering is enabled for this run.
+        enable_tool_calling: Whether MCP tool calling is enabled for this run.
+            For provider="openrouter" (only), `enable_filtering` + `enable_tool_calling` together
+            select which OpenRouter API key/account to bill the run to, so usage/cost is
+            attributable per run type on the OpenRouter dashboard:
+              - enable_filtering=True                       -> OPENROUTER_API_KEY_FILTERING
+              - enable_filtering=False, enable_tool_calling=False -> OPENROUTER_API_KEY_BASE_MODEL
+                (pure base-model run: no tools, no filtering)
+              - enable_filtering=False, enable_tool_calling=True  -> OPENROUTER_API_KEY (generic)
+                (tools on, filtering off)
+            Each falls back to the generic OPENROUTER_API_KEY if the specific one isn't set (or if
+            enable_filtering is left as None). Ignored if `api_key` is explicitly passed.
     
     Returns:
-        Provider instance (OpenAIProvider, GeminiProvider, ClaudeProvider, or PerplexityProvider)
+        Provider instance (OpenAIProvider, GeminiProvider, ClaudeProvider,
+        PerplexityProvider, AzureChatCompletionsProvider, or OpenRouterProvider)
     """
     provider_name = provider_name.lower()
     
     if provider_name == "gemini":
         api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        return GeminiProvider(model=model, api_key=api_key)
+        gemini_kwargs = {"model": model, "api_key": api_key}
+        if max_tokens is not None:
+            gemini_kwargs["max_output_tokens"] = max_tokens
+        return GeminiProvider(**gemini_kwargs)
     elif provider_name == "perplexity":
         # Set default model based on provider if not specified
         if not model or model == "sonar":
@@ -75,6 +95,47 @@ def create_provider(
         
         
         return PerplexityProvider(**perplexity_kwargs)
+    elif provider_name == "azure":
+        # Azure Foundry Chat Completions (DeepSeek-V4-Pro, etc.)
+        azure_kwargs = {
+            "model": model,
+            "api_key": api_key,
+            "base_url": base_url,
+            "api_version": api_version,
+        }
+        if temperature is not None:
+            azure_kwargs["temperature"] = temperature
+        if max_tokens is not None:
+            azure_kwargs["max_tokens"] = max_tokens
+        return AzureChatCompletionsProvider(**azure_kwargs)
+    elif provider_name == "openrouter":
+        # OpenRouter Chat Completions (Kimi K3, GLM-5.3, Qwen3.8-max,
+        # Qwen3.8-27B, MiniMax M3, etc.).
+        # Route filtered vs. base-model (unfiltered) runs to separate OpenRouter keys, if
+        # configured, so usage/cost is attributable per run type on the OpenRouter dashboard.
+        # SciConBench-Track also splits openrouter models across three keys for
+        # concurrent lanes (see query_cfg.openrouter_base_model_lane /
+        # openrouter_generic_lane; remainder → FILTERING).
+        # An explicitly-passed api_key always wins over this auto-selection.
+        if api_key is None:
+            if enable_filtering is True:
+                api_key = os.getenv("OPENROUTER_API_KEY_FILTERING") or os.getenv("OPENROUTER_API_KEY")
+            elif enable_filtering is False and enable_tool_calling is False:
+                # Pure base-model run: no MCP tools, no filtering.
+                api_key = os.getenv("OPENROUTER_API_KEY_BASE_MODEL") or os.getenv("OPENROUTER_API_KEY")
+            # enable_filtering is False and enable_tool_calling is (True or None), or
+            # enable_filtering is None → leave api_key unset here; OpenRouterProvider
+            # falls back to the generic OPENROUTER_API_KEY.
+        openrouter_kwargs = {
+            "model": model,
+            "api_key": api_key,
+            "base_url": base_url,
+        }
+        if temperature is not None:
+            openrouter_kwargs["temperature"] = temperature
+        if max_tokens is not None:
+            openrouter_kwargs["max_tokens"] = max_tokens
+        return OpenRouterProvider(**openrouter_kwargs)
     elif provider_name == "claude":
         # Auto-detect Foundry if base_url is provided or AZURE_ANTHROPIC_API_KEY is set
         foundry_base_url = base_url or os.getenv("AZURE_ANTHROPIC_BASE_URL") or os.getenv("ANTHROPIC_FOUNDRY_BASE_URL")
@@ -117,12 +178,38 @@ def create_provider(
             claude_kwargs["temperature"] = temperature
         if max_tokens is not None:
             claude_kwargs["max_tokens"] = max_tokens
+
+        # Opus 5 / 5.5 do not accept fixed-budget thinking. The 2026-07 workflow
+        # succeeded by retrying every call in adaptive mode at effort=max;
+        # select that known-good mode directly to preserve the same behavior
+        # without an avoidable rejected request on every tool turn.
+        # Opus 5.5 uses xhigh: at max its final-answer turns average ~20k
+        # thinking tokens and overflow the 8192-token cap.
+        if model.lower() == "claude-opus-5":
+            claude_kwargs["thinking_mode"] = "adaptive"
+            claude_kwargs["adaptive_effort"] = "max"
+        elif model.lower() == "claude-opus-5-5":
+            claude_kwargs["thinking_mode"] = "adaptive"
+            claude_kwargs["adaptive_effort"] = "xhigh"
         
         return ClaudeProvider(**claude_kwargs)
     else:
-        # OpenAI/GPT provider
-        api_key = api_key or os.getenv("OPENAI_API_KEY") or os.getenv("AZURE_OPENAI_KEY")
-        openai_base_url = base_url or os.getenv("OPENAI_BASE_URL")
+        # OpenAI/GPT provider. On this project GPT is hosted on the Cochrane
+        # Dashboard Azure resource; prefer those creds over the shared
+        # AZURE_OPENAI_* / OPENAI_BASE_URL pair when no explicit override is
+        # passed. Standard OpenAI (api.openai.com) is used only when no
+        # Azure base URL is available.
+        api_key = (
+            api_key
+            or os.getenv("OPENAI_API_KEY")
+            or os.getenv("COCHRANE_DASHBOARD_OPENAI_KEY")
+            or os.getenv("AZURE_OPENAI_KEY")
+        )
+        openai_base_url = (
+            base_url
+            or os.getenv("COCHRANE_DASHBOARD_BASE_URL")
+            or os.getenv("OPENAI_BASE_URL")
+        )
         
         # Deep research models (o4-mini-deep-research, o3-deep-research) are only available on regular OpenAI API, not Azure
         # Always use regular OpenAI for these models, ignore base_url
@@ -131,19 +218,28 @@ def create_provider(
         if is_deep_research:
             # Force regular OpenAI API for deep research models
             logger.info(f"Using regular OpenAI API for deep research model: {model} (Azure not supported)")
-            return OpenAIProvider(model=model, api_key=api_key)
+            openai_kwargs = {"model": model, "api_key": api_key}
+            if max_tokens is not None:
+                openai_kwargs["max_output_tokens"] = max_tokens
+            return OpenAIProvider(**openai_kwargs)
         elif openai_base_url:
             # For other models, use Azure OpenAI if base_url is provided
             openai_api_version = api_version or os.getenv("OPENAI_API_VERSION", "2025-04-01-preview")
-            return OpenAIProvider(
+            openai_kwargs = dict(
                 model=model,
                 api_key=api_key,
                 base_url=openai_base_url,
-                api_version=openai_api_version
+                api_version=openai_api_version,
             )
+            if max_tokens is not None:
+                openai_kwargs["max_output_tokens"] = max_tokens
+            return OpenAIProvider(**openai_kwargs)
         else:
             # Standard OpenAI API
-            return OpenAIProvider(model=model, api_key=api_key)
+            openai_kwargs = {"model": model, "api_key": api_key}
+            if max_tokens is not None:
+                openai_kwargs["max_output_tokens"] = max_tokens
+            return OpenAIProvider(**openai_kwargs)
 
 
 def load_cochrane_titles(titles_file: Path) -> list:
@@ -168,34 +264,60 @@ def load_cochrane_titles(titles_file: Path) -> list:
 
 def load_doi_to_title_mapping(review_articles_file: Optional[Path] = None) -> Dict[str, str]:
     """
-    Load DOI-to-title mapping from scraped review articles data.
-    
+    Load DOI-to-title mapping.
+
     Args:
-        review_articles_file: Path to review articles data.json file.
-                            If None, uses default path: data/review_articles/data.json
-    
+        review_articles_file: Optional explicit path to a legacy 
+            ``review_articles/data.json`` file (list of ``{"doi", "name"}``
+            objects). If None (the common case), falls back to the
+            HuggingFace-backed cache built from the live SciConBench dataset
+            — see ``sciconharness.utils.hf_benchmark_cache``.
+
     Returns:
         Dictionary mapping DOI to title
     """
-    if review_articles_file is None:
-        # Use default path relative to project root
-        # From sciconharness/utils/query_utils.py, go up 3 levels to project root
-        project_root = Path(__file__).resolve().parent.parent.parent
-        review_articles_file = project_root / "data" / "review_articles" / "data.json"
-    
-    doi_to_title = {}
+    if review_articles_file is not None:
+        doi_to_title = {}
+        try:
+            with open(review_articles_file, 'r', encoding='utf-8') as f:
+                articles = json.load(f)
+                for article in articles:
+                    doi = article.get("doi")
+                    title = article.get("name")
+                    if doi and title:
+                        doi_to_title[doi] = title
+            logger.debug("Loaded %d DOI-to-title mappings from %s", len(doi_to_title), review_articles_file)
+            return doi_to_title
+        except Exception as e:
+            logger.debug("DOI-to-title mapping not found at %s (optional, skipping): %s", review_articles_file, e)
+            return {}
+
     try:
-        with open(review_articles_file, 'r', encoding='utf-8') as f:
-            articles = json.load(f)
-            for article in articles:
-                doi = article.get("doi")
-                title = article.get("name")
-                if doi and title:
-                    doi_to_title[doi] = title
-        logger.debug("Loaded %d DOI-to-title mappings", len(doi_to_title))
+        from sciconharness.utils.hf_benchmark_cache import load_doi_to_title_cached
+        doi_to_title = load_doi_to_title_cached()
+        logger.debug("Loaded %d DOI-to-title mappings from HF benchmark cache", len(doi_to_title))
         return doi_to_title
     except Exception as e:
-        logger.debug("DOI-to-title mapping not found at %s (optional, skipping): %s", review_articles_file, e)
+        logger.debug("HF benchmark DOI-to-title cache unavailable (optional, skipping): %s", e)
+        return {}
+
+
+def load_doi_to_publication_date_mapping() -> Dict[str, str]:
+    """
+    Load DOI-to-publication-date mapping from the HuggingFace-backed cache
+    built from the live SciConBench dataset — see
+    ``sciconharness.utils.hf_benchmark_cache``.
+
+    Returns:
+        Dictionary mapping DOI to publication date string (e.g. ``"13 June 2012"``)
+    """
+    try:
+        from sciconharness.utils.hf_benchmark_cache import load_doi_to_publication_date_cached
+        doi_to_pubdate = load_doi_to_publication_date_cached()
+        logger.debug("Loaded %d DOI-to-publication-date mappings from HF benchmark cache", len(doi_to_pubdate))
+        return doi_to_pubdate
+    except Exception as e:
+        logger.debug("HF benchmark DOI-to-publication-date cache unavailable (optional, skipping): %s", e)
         return {}
 
 
@@ -327,6 +449,7 @@ def extract_model_parameters(provider: Any) -> Dict[str, Any]:
         params["reasoning_effort"] = getattr(provider, 'reasoning_effort', None)
         params["verbosity"] = getattr(provider, 'verbosity', None)
         params["reasoning_summary"] = getattr(provider, 'reasoning_summary', None)
+        params["max_output_tokens"] = getattr(provider, 'max_output_tokens', None)
     
     # Perplexity-specific parameters
     if isinstance(provider, PerplexityProvider):
@@ -355,6 +478,24 @@ def extract_model_parameters(provider: Any) -> Dict[str, Any]:
         params["temperature"] = getattr(provider, 'temperature', None)
         params["top_p"] = getattr(provider, 'top_p', None)
         params["top_k"] = getattr(provider, 'top_k', None)
+
+    # Azure Chat Completions parameters
+    if isinstance(provider, AzureChatCompletionsProvider):
+        params["temperature"] = getattr(provider, 'temperature', None)
+        params["max_tokens"] = getattr(provider, 'max_tokens', None)
+        params["reasoning_effort"] = getattr(provider, 'reasoning_effort', None)
+        params["base_url"] = getattr(provider, 'base_url', None)
+
+    # OpenRouter parameters
+    if isinstance(provider, OpenRouterProvider):
+        params["temperature"] = getattr(provider, 'temperature', None)
+        params["max_tokens"] = getattr(provider, 'max_tokens', None)
+        # reasoning_effort may be None even when reasoning is enabled, for
+        # models that don't expose effort selection (e.g. MiniMax M3).
+        # See reasoning_enabled for whether the reasoning payload was sent.
+        params["reasoning_effort"] = getattr(provider, 'reasoning_effort', None)
+        params["reasoning_enabled"] = getattr(provider, '_reasoning_enabled', None)
+        params["base_url"] = getattr(provider, 'base_url', None)
 
     return params
 

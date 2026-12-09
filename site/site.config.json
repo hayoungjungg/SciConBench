@@ -1,0 +1,159 @@
+{
+  "title": "SciConBench",
+  "tagline": "A live agentic benchmark for open-domain scientific conclusion synthesis",
+  "institution": "Princeton University",
+  "contact_email": "hayoung@cs.princeton.edu",
+  "paper_title": "Can AI Agents Synthesize Scientific Conclusions?",
+  "links": {
+    "paper": "https://arxiv.org/abs/2606.11337",
+    "dataset": "https://huggingface.co/datasets/hayoungjung/SciConBench",
+    "code": "https://github.com/hayoungjungg/SciConBench",
+    "blog": "https://blog.citp.princeton.edu/2026/06/11/ai-is-already-giving-medical-conclusions-are-they-any-good/"
+  },
+  "team": [
+    { "name": "Hayoung Jung" },
+    { "name": "Pedro Viana Diniz" },
+    { "name": "Jos\u00e9 Reinaldo Corr\u00eaa Roveda" },
+    { "name": "Abner Fernandes da Silva" },
+    { "name": "Haeun Jung" },
+    { "name": "Enoch Tsai" },
+    { "name": "Aleksandra Korolova" },
+    { "name": "Manoel Horta Ribeiro" }
+  ],
+  "citation": "@misc{jung2026aiagentssynthesizescientific,\n      title={Can AI Agents Synthesize Scientific Conclusions?},\n      author={Hayoung Jung and Pedro Viana Diniz and Jos\u00e9 Reinaldo Corr\u00eaa Roveda and Abner Fernandes da Silva and Haeun Jung and Enoch Tsai and Aleksandra Korolova and Manoel Horta Ribeiro},\n      year={2026},\n      eprint={2606.11337},\n      archivePrefix={arXiv},\n      primaryClass={cs.AI},\n      url={https://arxiv.org/abs/2606.11337},\n}",
+  "news": [
+    {
+      "date": "2026-10-04",
+      "text": "October 2026 release. New on the leaderboard: GPT-6.1 Sol, Claude Opus 5.5, Gemini 3.8 Flash, and DeepSeek-V4.1-Flash. The evaluation set grows to 185 reviews and the benchmark to 9.20K samples."
+    },
+    {
+      "date": "2026-09-30",
+      "text": "Due to high cost and limited performance gains, evaluations will move to a bimonthly schedule starting October 2026, while the benchmark grows monthly. New models will be evaluated on the core set and the three most recent rolling panels."
+    },
+    {
+      "date": "2026-09-24",
+      "text": "SciConBench was accepted at **NeurIPS 2026** in the Evaluations and Datasets Track!"
+    },
+    {
+      "date": "2026-08-29",
+      "text": "This evaluation dashboard is finally live! Over time, it evaluates the latest AI agents from 7 frontier labs on a fixed core set and newly posted samples, measuring their scientific conclusion synthesis capabilities."
+    },
+    {
+      "date": "2026-07-15",
+      "text": "July 2026 dataset release. Our live benchmark grows from 9.11K to 9.17K samples; superseded reviews are replaced with their latest editions on HuggingFace."
+    },
+    {
+      "date": "2026-06-09",
+      "text": "Our paper \"Can AI Agents Synthesize Scientific Conclusions?\" is now on arXiv!"
+    }
+  ],
+  "faq": [
+    {
+      "question": "What is SciConBench, and what task do the agents actually perform?",
+      "answer": "SciConBench is an agentic benchmark for *open-domain scientific conclusion synthesis*. Each question is derived from the *Objectives* of a Cochrane systematic review [[3]](https://www.cochranelibrary.com/), with the review’s expert-written *Authors’ Conclusions* as the reference answer. Agents must search the open web through clean-room tools that block benchmark answers, identify relevant evidence, assess its quality, reconcile conflicting findings, and synthesize an expert-level conclusion. Unlike simple fact retrieval, this is a long-horizon task that requires synthesizing evidence across many sources—work that systematic review teams can spend over two years completing [[4]](https://www.sciencedirect.com/science/article/abs/pii/S0895435620301244). SciConBench is also *live*, containing 9,000+ questions and growing monthly."
+    },
+    {
+      "id": "dashboard-questions",
+      "question": "What questions is this dashboard designed to answer?",
+      "answer": "The dashboard is longitudinal: the same evaluation is run every two months so scores can be read as trends rather than one-off snapshots. It is designed to address three questions.\n- **As frontier labs release new models, how does scientific conclusion synthesis performance change over time?** We evaluate the latest frontier model releases on both a fixed core set and the rolling panel to track longitudinal progress in scientific conclusion synthesis capability.\n- **How well do AI agents synthesize newly published scientific conclusions?** Every two months, we evaluate frontier agents on newly released systematic reviews in the rolling panel to measure performance on the latest evidence.\n- **Are improvements driven by genuine gains in synthesis capability, or by models having seen benchmark answers during pretraining?** We compare performance on fresh rolling panels with the fixed, older core set; differences in their trends provide evidence for genuine capability gains versus possible pretraining leakage.\nAcross these analyses, three fixed control models—DeepSeek-V4-Flash, Qwen3.8 27B, and MiniMax M3—provide a stable baseline for distinguishing changes in model capability from changes in cohort difficulty."
+    },
+    {
+      "question": "How are models scored?",
+      "answer": "Long-form conclusions cannot be graded by string match, so we grade them fact by fact. Both the agent's conclusion and the expert conclusion are decomposed into atomic, individually checkable facts.\n- **Factual precision** measures *correctness*: the extent to which facts from the agent’s generated conclusions are supported by the full ground-truth review, with penalties for contradictions.\n- **Factual recall** measures *completeness*: how many facts from the expert conclusion are supported by the agent’s generated conclusion.\n- **Factual F1** is their harmonic mean, rewarding conclusions that are both correct and complete.\nAll metrics range from 0 to 1, with higher scores being better. Scores are macro-averaged across reviews, giving each review equal weight regardless of the number of facts it contains. Every atomic-fact judgment is made by an expert-validated LLM judge; see [Quantitative Results](#leaderboard) for the formulas.\n\nPerformance remains low: the best agent in our [preprint](https://arxiv.org/abs/2606.11337) reached 0.337 factual F1 under the clean-room protocol. The leaderboard shows relative model rankings and trends over time, while precision and recall scores reveal how correct and complete each model’s conclusions are in a more interpretable manner."
+    },
+    {
+      "id": "why-live",
+      "question": "Why does the benchmark have to be live?",
+      "answer": "Any static benchmark drawn from published literature risks entering the pretraining corpus of future models, at which point a high score may reflect memorization of the reference answer encoded in the model’s weights rather than genuine synthesis capability. Cochrane publishes new reviews every month, so SciConBench continually adds questions whose reference conclusions were published after the tested models’ pretraining cutoffs. Comparing performance on these fresh rolling panels with performance on the older fixed core set helps distinguish genuine synthesis gains from gains driven by memorization."
+    },
+    {
+      "id": "clean-room",
+      "question": "What stops an agent from just looking up the answer online?",
+      "answer": "Every evaluation reported on this dashboard runs through **SciConHarness**, a clean-room harness that equips AI agents with web search, academic search, and browsing tools. Like a scientific clean room designed to prevent contamination, SciConHarness creates a controlled information environment free from benchmark-answer contamination. It blocks the target review, documents that discuss it (e.g., news coverage), and sources published after the review date, requiring agents to *synthesize* a conclusion from the underlying evidence rather than merely retrieve the answer directly. In our [preprint](https://arxiv.org/abs/2606.11337), performance under the clean-room protocol is consistently lower than under unconstrained retrieval conditions, where ground-truth answers may be accessible, showing that leakage can inflate estimates of synthesis ability."
+    },
+    {
+      "id": "evaluation-sets",
+      "question": "What are the core set and the rolling panel, and why both?",
+      "answer": "They are the two cuts of data every AI agent is evaluated on, and they answer different questions. Use the **Panel** control on the Progress chart above to switch between them.\n- **Core set (N=119)** — a fixed sample of up to 10 eligible reviews per publication month from July 2025 through June 2026. Held constant across models and months, it provides a stable basis for comparing models and tracking performance over time, while also revealing potential gains from pretraining leakage to these reviews.\n- **Rolling panel (N≈15–30/month)** — newly published reviews grouped by publication month. Each monthly panel is finalized after that month ends, ensuring it contains the complete eligible cohort, and is evaluated in the next bimonthly evaluation run. Because these conclusions postdate the tested models’ pretraining cutoffs, the panels measure genuine synthesis capability without leakage while expanding coverage to emerging topics.\nBeginning around **July 2027**, after a full year of dashboard evaluations, the core set will advance as a sliding window. A review’s evidence and findings typically remain aligned with the current evidence base for about two years after publication [[5]](https://pmc.ncbi.nlm.nih.gov/articles/PMC1274326/), so a permanently frozen core set would gradually measure synthesis capability against increasingly outdated conclusions. Each month, we will drop the oldest core-set month (i.e., **July 2025 initially**) and promote the oldest rolling panel (e.g., **July 2026**) into the core set, maintaining a 12-month core window of reviews that are no more than roughly two years old at the time of evaluation, while the rolling panel continues to cover newly published reviews."
+    },
+    {
+      "id": "model-evaluation",
+      "question": "Which models are evaluated, and how are they configured?",
+      "answer": "Every two months we evaluate the latest frontier model from each of seven leading labs—OpenAI, Anthropic, Google DeepMind, DeepSeek, Moonshot AI, Z.ai, and Alibaba—alongside three control models.\n- Models run with their **default hyperparameters and highest available reasoning effort**.\n- For cost and fairness, each model answers every assigned review **exactly once**, with no score-based retries, best-of-*n* runs, or re-evaluations, since model improvements are typically released as new models rather than updates to existing ones.\n- As frontier labs release new models, we add the most advanced model available at each bimonthly evaluation, evaluating it on the core set and **three most recent completed rolling panels**, then on each subsequent monthly panel.\n- The **three open-weight control models are pinned to fixed versions**. Their run-to-run score changes therefore capture cohort difficulty and evaluation noise, providing a baseline against which improvements in frontier models are more indicative of genuine gains in synthesis capability."
+    },
+    {
+      "question": "How does the live benchmark infrastructure work, and where can I find it?",
+      "answer": "At the start of each month, an automated pipeline updates and publishes the benchmark; at the start of every other month (October, December, February, …), it also evaluates and scores the models.\n- **Update:** Find newly published Cochrane reviews and replace superseded reviews with their latest editions.\n- **Construct and publish:** Convert each review’s *Objectives* into a scientific question, decompose its *Authors’ Conclusions* into atomic, checkable facts, and publish the live benchmark on Hugging Face.\n- **Evaluate (every two months):** Run the latest AI agents on the core set and eligible rolling panels through the clean-room SciConHarness.\n- **Score and report (every two months):** Decompose generated conclusions into atomic facts, compute factual precision, recall, and F1 with an expert-validated LLM judge, and refresh this dashboard.\nThe complete infrastructure—including monthly tracking, SciConHarness, scoring, and dashboard code—lives in the [sciconbench-track branch on GitHub](https://github.com/hayoungjungg/SciConBench/tree/sciconbench-track)."
+    },
+    {
+      "question": "How does this dashboard relate to the benchmark on Hugging Face?",
+      "answer": "The ++[Hugging Face release](https://huggingface.co/datasets/hayoungjung/SciConBench)++ is the full benchmark: every Cochrane review the pipeline has processed, with questions and atomic facts included. This longitudinal dashboard displays the live evaluation panel: a smaller set of samples that the latest frontier models are evaluated on every two months, consisting of the fixed core set and rolling monthly panels."
+    },
+    {
+      "question": "How do I get a model onto the leaderboard?",
+      "answer": "To add a model to our dashboard, please provide API access, evaluation funding, or—if you have already run SciConBench—agent trajectory logs, generated conclusions, and scores. Models accessible through OpenAI-, Anthropic-, Gemini-, or OpenRouter-compatible APIs can be added to the evaluation roster with a single config change. Feel free to open an issue or pull request on [GitHub](https://github.com/hayoungjungg/SciConBench), or email us."
+    },
+    {
+      "question": "Can I download the data?",
+      "answer": "Yes. The benchmark is on [Hugging Face](https://huggingface.co/datasets/hayoungjung/SciConBench) as `hayoungjung/SciConBench`, gated to keep crawlers from scraping and leaking it. Please do not reshare it in a crawlable format. Cochrane content remains copyrighted by its original authors and Cochrane, and its use is governed by Cochrane and Wiley terms."
+    }
+  ],
+  "introduction": [
+    "AI agents increasingly perform the *long-horizon* task of *scientific conclusion synthesis*: retrieving evidence, reasoning across sources, and producing conclusions used in consequential decisions. The stakes are especially high in health, where billions of ChatGPT messages concern healthcare weekly and OpenEvidence reports over 200 million AI-assisted clinical consultations [[1]](https://www.openevidence.com/about), [[2]](https://cdn.openai.com/pdf/2cb29276-68cd-4ec6-a5f4-c01c5e7a36e9/OpenAI-AI-as-a-Healthcare-Ally-Jan-2026.pdf). *So, can AI agents synthesize scientific conclusions?* **SciConBench** pairs 9K+ questions with expert conclusions from Cochrane systematic reviews. Using **SciConHarness**, agents retrieve open-web evidence through clean-room tools that block benchmark answers, then synthesize conclusions evaluated for factual correctness (precision) and completeness (recall). ++The best agent in our preprint reached only 0.337 factual F1.++ Since static benchmarks leak into pretraining data, SciConBench is **live**, adding new samples monthly.",
+    "**This dashboard tracks frontier models on new and fixed samples, distinguishing genuine capability gains from improvements driven by benchmark leakage.** [See the research questions guiding our longitudinal evaluation.](#faq-dashboard-questions)"
+  ],
+  "question_examples": [
+    {
+      "field": "Cardiology",
+      "publication_date": "2024-03-07",
+      "doi": "10.1002/14651858.CD003331.pub6",
+      "question": "For adults with heart failure, what are the effects of exercise-based cardiac rehabilitation compared with no exercise control on mortality, hospital admission, and health-related quality of life?"
+    },
+    {
+      "field": "Oncology",
+      "publication_date": "2024-12-05",
+      "doi": "10.1002/14651858.CD011044.pub3",
+      "question": "In people receiving first-line treatment for advanced pancreatic cancer, what are the effects of chemotherapy, radiotherapy, or their combination on overall survival, severe or life-threatening adverse events, and quality of life?"
+    },
+    {
+      "field": "Infectious Disease",
+      "publication_date": "2024-09-26",
+      "doi": "10.1002/14651858.CD006689.pub3",
+      "question": "Among HIV-positive pregnant women living in areas of stable malaria transmission, how do different intermittent preventive treatment regimens compare in terms of safety and efficacy for malaria prevention?"
+    },
+    {
+      "field": "Mental Health",
+      "publication_date": "2024-07-08",
+      "doi": "10.1002/14651858.CD007674.pub3",
+      "question": "For adults aged 55 years and older with anxiety or related disorders, how effective are cognitive behavioural therapy approaches—including traditional CBT, cognitive therapy, behaviour therapy, and third-wave CBT—compared with minimal management or other psychological therapies in reducing the severity of anxiety symptoms?"
+    },
+    {
+      "field": "Maternal Health",
+      "publication_date": "2024-08-15",
+      "doi": "10.1002/14651858.CD004736.pub6",
+      "question": "Among pregnant women receiving antenatal care, what are the effects of daily oral iron supplementation—either alone or combined with folic acid or other vitamins and minerals—on maternal, pregnancy, and infant outcomes?"
+    },
+    {
+      "field": "Neurology & Rehabilitation",
+      "publication_date": "2024-09-23",
+      "doi": "10.1002/14651858.CD010779.pub2",
+      "question": "In adults who have experienced a stroke, how effective are assistive technologies in managing contractures and improving joint mobility and function?"
+    },
+    {
+      "field": "Endocrinology",
+      "publication_date": "2024-08-22",
+      "doi": "10.1002/14651858.CD007374.pub3",
+      "question": "For people with chronic kidney disease and diabetes, what are the benefits and harms of education programmes designed to improve adherence to treatment regimens?"
+    },
+    {
+      "field": "Oral Health",
+      "publication_date": "2024-10-04",
+      "doi": "10.1002/14651858.CD010856.pub3",
+      "question": "Among populations exposed to community water fluoridation, what are the effects of initiating or stopping fluoridation programmes on the prevention of dental caries, and how is water fluoridation—whether artificial or natural—associated with dental fluorosis?"
+    }
+  ],
+  "acknowledgements": [
+    "We thank Anushka Acharya and the Princeton Research Computing for their help in creating this live evaluation infrastructure. In addition, we thank Francesco Salvi, Alejandro Cuevas, Bohdan Turbal, Max Springer, Chung Peng Lee, Elijah Fullerton, Jane Castleman, Blossom Metevier, Jason Greenfield, and members of the Center for Information Technology Policy for their helpful feedback and support.",
+    "This work was supported in part by the National Science Foundation grants CNS-1956435 and CNS-2344925, and by the Alfred P. Sloan Research Fellowship."
+  ]
+}

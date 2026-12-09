@@ -1,0 +1,100 @@
+# Models evaluated each run.
+# Add or remove providers/models here to control which models are benchmarked.
+#
+# Each key is a provider name; the value is either a single model name or a
+# list of model names. List values let one provider (e.g. openrouter, azure)
+# run several distinct models every run.
+
+enable_tool_calling: true
+enable_filtering: true
+
+# Response quality-check retry: SciConHarness.query() re-queries a DOI up to
+# this many times if the response is missing a well-formed [[[...]]]
+# conclusion of at least min_conclusion_length characters.
+max_format_retries: 4
+min_conclusion_length: 50
+
+# Per-turn output cap for every configured provider (mapped to
+# max_output_tokens for GPT/Gemini and max_tokens elsewhere). Also bounds
+# OpenRouter's in-flight credit reservation.
+max_tokens: 8192
+# Per-model replacements for max_tokens (e.g. claude-opus-5-5: 32000 if it
+# runs at max effort, where thinking can consume all 8192 tokens).
+max_tokens_overrides: {}
+
+# Evaluate the current core plus only the most recent N closed rolling cohorts.
+# This prevents a newly added model from backfilling the entire rolling history.
+rolling_panel_months: 3
+
+# The pipeline runs monthly (ingest, facts, HF upload), but model querying and
+# scoring (stages 9–12) run only when the run date falls in one of these
+# calendar months: Oct → Dec → Feb → ... Each query run evaluates the two
+# cohorts closed since the previous one, both inside the 3-month window.
+# Override for a one-off run with `--force-query`.
+query_run_months: [2, 4, 6, 8, 10, 12]
+
+# Models whose stored responses are never graded (stages 10–12) or shown on
+# the dashboard, e.g. a model replaced before its responses were scored.
+excluded_models:
+  - gpt-6-sol    # replaced by gpt-6.1-sol (itself replaced by gpt-6.2-sol)
+
+# DOIs a model abstains on: it refused every attempt (Anthropic
+# stop_reason=refusal, category bio), so no response is stored and the model
+# is scored on fewer DOIs. Listed DOIs are skipped on future runs.
+model_abstentions:
+  claude-opus-5-5:    # 2026-08 backfill: 154/159 answered, 5 refused
+    - 10.1002/14651858.CD001125.pub2
+    - 10.1002/14651858.CD006404.pub5
+    - 10.1002/14651858.CD014217.pub2
+    - 10.1002/14651858.CD016290
+    - 10.1002/14651858.CD016299.pub2
+
+default_models:
+  # Own cos_openai lane on COS_SEARCH_AUDIT_KEY /
+  # COS_SEARCH_AUDIT_BASE_URL (cochraneazureai Azure OpenAI resource).
+  openai: gpt-6.2-sol
+  # Paused from scheduled runs (cost) — query manually via
+  # scripts/bulk_query_new_models.py --providers claude.
+  # claude: claude-opus-5-5
+  gemini: gemini-4-neon  # replaced gemini-3.8-flash
+  # Azure Foundry Chat Completions (credentials per model — see
+  # azure_openai_key_models below). Queried sequentially in the
+  # azure_openai lane.
+  azure:
+    - DeepSeek-V4.1-Flash
+    - DeepSeek-V4-Flash-0731  # control
+  # OpenRouter-hosted models — Kimi K3.1 Pro (replaced Kimi K3), GLM-5.3,
+  # Qwen4 Max (replaced Qwen3.8-max), plus
+  # control-scale Qwen3.8-27B and MiniMax M3 (alongside Azure DeepSeek-V4-Flash).
+  openrouter:
+    - moonshotai/kimi-k3.1-pro
+    - z-ai/glm-5.3
+    - qwen/qwen4-max
+    - qwen/qwen3.8-27b    # control
+    - minimax/minimax-m3  # control
+
+# OpenRouter key assignment (NOT concurrent lanes — all OpenRouter models
+# run strictly one at a time in a single query lane).
+# Models in base_model_lane → OPENROUTER_API_KEY_BASE_MODEL.
+# Everything else (listed in generic_lane or unlisted) → OPENROUTER_API_KEY.
+# Pipeline run order = base_model_lane list, then generic_lane list.
+openrouter_base_model_lane:          # OPENROUTER_API_KEY_BASE_MODEL
+  - z-ai/glm-5.3
+  - qwen/qwen4-max
+openrouter_generic_lane:             # OPENROUTER_API_KEY
+  - moonshotai/kimi-k3.1-pro         # first among this key's models
+  - qwen/qwen3.8-27b                 # control
+  - minimax/minimax-m3               # control
+
+# azure (DeepSeek) models deployed on the AZURE_OPENAI_KEY / OPENAI_BASE_URL
+# resource. Every other azure model (e.g. the DeepSeek-V4-Flash-0731
+# control) uses COCHRANE_DASHBOARD_OPENAI_KEY / COCHRANE_DASHBOARD_BASE_URL.
+azure_openai_key_models:
+  - DeepSeek-V4.1-Flash
+
+# Default policy: every model evaluates each DOI once, ever. Later query
+# runs only pick up newly closed rolling DOIs (and missing responses still
+# inside the rolling window). Adding a new model name evaluates the core plus
+# the latest rolling_panel_months cohorts, not the full rolling history. Put a
+# model here only if you want it re-queried every run against that same window.
+reevaluate_always: []

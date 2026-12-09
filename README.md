@@ -109,10 +109,12 @@ import asyncio, os
 from datasets import load_dataset
 from sciconharness import SciConHarness
 
-ds           = load_dataset("hayoungjung/SciConBench", "benchmark", split="test")
-all_titles   = list(ds["title"])
-doi_to_title = {row["doi"]: row["title"] for row in ds}
+ds = load_dataset("hayoungjung/SciConBench", "benchmark", split="test")
 
+# No need to load titles / doi_to_title / doi_to_publication_date yourself —
+# SciConHarness auto-loads all three from a local cache built from this same
+# HuggingFace dataset when enable_filtering=True (see sciconharness/README.md
+# "Clean Room Evaluation Protocol").
 harness = SciConHarness(
     provider         = "openai",
     model            = "gpt-5.1",
@@ -121,19 +123,14 @@ harness = SciConHarness(
     api_version      = os.environ.get("OPENAI_API_VERSION", "2025-04-01-preview"),
     enable_tools     = True,
     enable_filtering = True,
-    cochrane_titles  = all_titles,
-    doi_to_title     = doi_to_title,
     save_results     = True,
 )
 
 async def main():
     async with harness:
         row = ds[0]
-        response, usage = await harness.query(
-            row["question"],
-            doi              = row["doi"],
-            publication_date = row["publication_date"],
-        )
+        # publication_date is optional too — auto-resolved from doi=.
+        response, usage = await harness.query(row["question"], doi=row["doi"])
         print(response)
 
 asyncio.run(main())
@@ -150,6 +147,12 @@ For batch evaluation using the CLI, see [`sciconharness/cli_scripts/README.md`](
 | `claude` | `claude-sonnet-4-5`, `claude-haiku-4.5` |
 | `gemini` | `gemini-3-pro-preview` |
 | `perplexity` | `sonar-reasoning-pro`, `sonar-deep-research` |
+| `azure` | `DeepSeek-V4.1-Flash`, `DeepSeek-V4-Flash-0731` (control) |
+| `openrouter` | `moonshotai/kimi-k3.1-pro`, `z-ai/glm-5.3`, `qwen/qwen4-max`, `qwen/qwen3.8-27b` (control), `minimax/minimax-m3` (control) |
+
+The bimonthly SciConBench-Track roster is **7 primary + 3 control** models
+(see [`scicon-track/README.md`](scicon-track/README.md)). Controls:
+DeepSeek-V4-Flash, Qwen3.8 27B, MiniMax M3.
 
 See [`sciconharness/README.md`](sciconharness/README.md) for the full configuration reference, clean-room protocol details, model-specific behaviour, and extension guides (custom filters, new tools, new LLM providers & models). SciConHarness can be easily customized to support the evaluations of new frontier models and AI agents.
 

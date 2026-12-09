@@ -54,8 +54,10 @@ Example — interactive chat (non-deep-research models only)::
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -84,16 +86,25 @@ class SciConHarness:
     Parameters
     ----------
     provider : str
-        LLM backend: ``"openai"`` | ``"claude"`` | ``"gemini"`` | ``"perplexity"``.
+        LLM backend: ``"openai"`` | ``"claude"`` | ``"gemini"`` | ``"perplexity"``
+        | ``"azure"`` | ``"openrouter"``.
     model : str, optional
         Model name.  Defaults: openai→``gpt-5.1``, claude→``claude-sonnet-4-5``,
-        gemini→``gemini-3-pro-preview``, perplexity→``sonar-reasoning-pro``.
+        gemini→``gemini-3-pro-preview``, perplexity→``sonar-reasoning-pro``,
+        azure→``DeepSeek-V4-Pro``, openrouter→``moonshotai/kimi-k3``.
+        Other OpenRouter models used in this project: ``z-ai/glm-5.3``,
+        ``qwen/qwen3.8-max``, plus controls ``qwen/qwen3.8-27b`` and
+        ``minimax/minimax-m3``.
     api_key : str, optional
         Override the provider API key (otherwise read from env).
     base_url : str, optional
-        Azure OpenAI / Foundry endpoint.  Activates Azure mode automatically.
+        Azure OpenAI / Foundry endpoint.  Required for ``provider="azure"``;
+        for ``provider="openai"`` / ``"claude"`` activates Azure mode when set.
+        Ignored for ``provider="openrouter"`` (always ``https://openrouter.ai/api/v1``
+        unless ``OPENROUTER_BASE_URL`` is set).
     api_version : str, optional
-        Azure API version (default ``2025-04-01-preview``).
+        Azure API version (default ``2025-04-01-preview``). Classic AzureOpenAI
+        path only; Foundry ``/openai/v1/`` endpoints do not need it.
 
     enable_tools : bool
         Enable MCP tool calling (search + browse).  Default ``True``.
@@ -103,16 +114,38 @@ class SciConHarness:
     enable_filtering : bool
         Filter results that post-date the review's publication date or that
         come from the review itself.  Default ``True``.
+    enable_compaction : bool
+        Compact the tool-calling history when it nears the model's context
+        window: the system prompt is kept, and the conversation is replaced by
+        an evidence-focused summary / Q&A handoff plus a ledger of every
+        retrieved source (see ``mcp_client/utils/compaction.py``). Records are
+        appended to ``compactions.jsonl`` in the query's log dir.  Default ``True``.
+    compaction_free_tokens_threshold : int, optional
+        Compact proactively once estimated free context tokens drop below this.
+        ``None`` uses the default (32000).
+    context_limit : int, optional
+        Model context window in tokens.  ``None`` discovers it from
+        OpenRouter's model catalog (falls back to 128000).
 
     cochrane_titles : list[str] or Path, optional
         Cochrane review titles used for title-based source filtering.
         Pass either a Python list of title strings or a ``Path`` to a JSON
-        file that contains a list of strings.
+        file that contains a list of strings. If omitted (the common case)
+        and ``enable_filtering`` is True, falls back to a local cache of
+        every title in the live ``hayoungjung/SciConBench`` HuggingFace
+        dataset — built once via ``datasets.load_dataset`` and then read
+        straight off disk on every later call. See
+        ``sciconharness.utils.hf_benchmark_cache``.
     doi_to_title : dict[str, str], optional
         Mapping of DOI → source title.  Used to automatically derive the
         ``source_title`` filter for each DOI without you having to pass it
-        explicitly on every call.  Falls back to the bundled
-        ``data/review_articles/data.json`` if not provided.
+        explicitly on every call.  Falls back to the same HF benchmark cache
+        as ``cochrane_titles`` if not provided.
+    doi_to_publication_date : dict[str, str], optional
+        Mapping of DOI → publication date string (e.g. ``"13 June 2012"``).
+        Used to automatically resolve ``publication_date`` for ``query()`` /
+        ``query_batch()`` calls that don't pass it explicitly. Falls back to
+        the same HF benchmark cache if not provided.
 
     temperature : float, optional
         Sampling temperature.  ``None`` uses the model's default.
@@ -122,10 +155,13 @@ class SciConHarness:
         Hard cap on tool calls per query for [o3, o4-mini]-deep-research models.  Default 30.
     max_format_retries : int
         How many total attempts to make if the response is missing
-        ``[[[...]]]``.  Default 3 (matches ``query_batch.py``).
+        ``[[[...]]]``.  Default 3 (matches ``query_batch.py``).  If all of
+        them fail, one extra attempt is made with the provider's
+        thinking/output token budget doubled, then a final one with it
+        tripled, before giving up.
     min_conclusion_length : int
         Minimum character count inside ``[[[...]]]`` to be considered
-        well-formatted.  Default 20.
+        well-formatted.  Default 50.
 
     save_results : bool
         Whether to save the query result to a ``result.json`` file under ``logs/<model>_[tools]_[filter]/<doi>/``.
@@ -133,6 +169,8 @@ class SciConHarness:
     log_dir : Path, optional
         Override the base log/output directory.
     """
+
+    THINKING_ESCALATION_FACTORS = (2, 3)
 
     def __init__(
         self,
@@ -146,16 +184,20 @@ class SciConHarness:
         # Feature flags
         enable_tools: bool = True,
         enable_filtering: bool = True,
+        enable_compaction: bool = True,
+        compaction_free_tokens_threshold: Optional[int] = None,
+        context_limit: Optional[int] = None,
         # Filter data — accept list directly or a path to a JSON file
         cochrane_titles: Optional[Union[List[str], Path]] = None,
         doi_to_title: Optional[Dict[str, str]] = None,
+        doi_to_publication_date: Optional[Dict[str, str]] = None,
         # LLM hyperparameters
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         max_tool_calls: int = 30,
         # Batch-specific
         max_format_retries: int = 3,
-        min_conclusion_length: int = 20,
+        min_conclusion_length: int = 50,
         # Output
         save_results: bool = True,
         log_dir: Optional[Path] = None,
@@ -164,6 +206,7 @@ class SciConHarness:
             create_provider,
             load_cochrane_titles,
             load_doi_to_title_mapping,
+            load_doi_to_publication_date_mapping,
         )
         from sciconharness.mcp_client import MCPClient
 
@@ -185,6 +228,8 @@ class SciConHarness:
                 "claude": "claude-sonnet-4-5",
                 "gemini": "gemini-3-pro-preview",
                 "perplexity": "sonar-reasoning-pro",
+                "azure": "DeepSeek-V4-Pro",
+                "openrouter": "moonshotai/kimi-k3",
             }.get(self.provider_name, os.getenv("OPENAI_MODEL", "gpt-5.1"))
         self.model = model
 
@@ -209,14 +254,22 @@ class SciConHarness:
             api_version=api_version,
             temperature=temperature,
             max_tokens=max_tokens,
+            enable_filtering=self.enable_filtering,
+            enable_tool_calling=self.enable_tools,
         )
 
         # ── build MCP client (not needed for deep-research) ──────────────────
         if not self._is_deep_research:
+            compaction_kwargs: Dict[str, Any] = {}
+            if compaction_free_tokens_threshold is not None:
+                compaction_kwargs["compaction_free_tokens_threshold"] = compaction_free_tokens_threshold
             self._mcp_client = MCPClient(
                 self._llm_provider,
                 enable_tool_calling=self.enable_tools,
                 enable_filtering=self.enable_filtering,
+                enable_compaction=enable_compaction,
+                context_limit=context_limit,
+                **compaction_kwargs,
             )
         else:
             self._mcp_client = None
@@ -228,17 +281,42 @@ class SciConHarness:
         elif isinstance(cochrane_titles, list):
             self.cochrane_titles = cochrane_titles
             self._cochrane_titles_file = None
+        elif enable_filtering:
+            # No explicit titles given — fall back to the local cache of every
+            # title in the live SciConBench HuggingFace dataset (built once,
+            # then read straight off disk on every later call/process).
+            # Without this, title-based filtering silently degrades to just
+            # URL/keyword heuristics (see sciconharness/utils/hf_benchmark_cache.py).
+            from sciconharness.utils.hf_benchmark_cache import load_cochrane_titles_cached
+            try:
+                self.cochrane_titles = load_cochrane_titles_cached()
+            except Exception:
+                logger.warning(
+                    "Could not load the Cochrane titles cache from HuggingFace "
+                    "(offline / missing HF_TOKEN / first-run network issue?). "
+                    "Title-based result filtering will be limited to URL/keyword "
+                    "heuristics for this run. Pass cochrane_titles= explicitly to "
+                    "avoid depending on the cache.",
+                    exc_info=True,
+                )
+                self.cochrane_titles = []
+            self._cochrane_titles_file = None
         else:
             self.cochrane_titles = []
             self._cochrane_titles_file = None
 
-        # ── DOI → title mapping (only needed when filtering is enabled) ─────────
+        # ── DOI → title / publication-date mappings (only needed when filtering is enabled) ─
         if enable_filtering:
             self._doi_to_title: Dict[str, str] = (
                 doi_to_title if doi_to_title is not None else load_doi_to_title_mapping()
             )
+            self._doi_to_publication_date: Dict[str, str] = (
+                doi_to_publication_date if doi_to_publication_date is not None
+                else load_doi_to_publication_date_mapping()
+            )
         else:
             self._doi_to_title = doi_to_title or {}
+            self._doi_to_publication_date = doi_to_publication_date or {}
 
     # ── async context manager ────────────────────────────────────────────────
 
@@ -274,6 +352,11 @@ class SciConHarness:
         from sciconharness.utils.query_utils import get_title_for_doi
         return get_title_for_doi(doi, self._doi_to_title)
 
+    def _publication_date_for(self, doi: Optional[str]) -> Optional[str]:
+        if not doi:
+            return None
+        return self._doi_to_publication_date.get(doi)
+
     def _make_filter(
         self,
         doi: Optional[str],
@@ -307,6 +390,21 @@ class SciConHarness:
             enable_filtering=self.enable_filtering,
         )
         return log_dir, data_dir
+
+    def _build_session_id(self, doi: Optional[str], attempt: int) -> str:
+        """Build a unique OpenRouter sticky-routing ``session_id`` for one
+        query attempt: ``{provider}:{model}:{doi}:{attempt}:{random}``.
+
+        Including provider/model/doi keeps ids human-readable in OpenRouter's
+        Activity page; the trailing random suffix guarantees uniqueness even
+        when the *same* DOI is queried against multiple models/configs, or the
+        same (doi, model) pair is rerun later — each logical conversation gets
+        its own session so caching/routing never leaks across runs.
+        """
+        from sciconharness.utils.query_utils import sanitize_doi_for_path
+
+        doi_safe = sanitize_doi_for_path(doi) if doi else "no_doi"
+        return f"{self.provider_name}:{self.model}:{doi_safe}:{attempt}:{uuid.uuid4().hex[:8]}"
 
     def _save(
         self,
@@ -357,6 +455,18 @@ class SciConHarness:
 
         logger.error("Failed to save result file after %d attempts", max_retries)
         return None
+
+    def _scale_output_budget(self, factor: int) -> Dict[str, int]:
+        """Multiply the provider's per-turn output cap (which bounds thinking
+        for every provider) and, for Claude fixed-budget thinking, the
+        thinking budget. Returns the original values for restoring."""
+        originals: Dict[str, int] = {}
+        for attr in ("max_tokens", "max_output_tokens", "thinking_budget_tokens"):
+            value = getattr(self._llm_provider, attr, None)
+            if isinstance(value, int) and not isinstance(value, bool):
+                originals[attr] = value
+                setattr(self._llm_provider, attr, value * factor)
+        return originals
 
     def _is_well_formatted(self, response: str) -> Tuple[bool, str]:
         """Return (ok, reason) — mirrors BatchQueryRunner._is_response_well_formatted."""
@@ -475,7 +585,9 @@ class SciConHarness:
             derive the source title for filtering.
         publication_date : str, optional
             Publication date of the review (e.g. ``"23 October 2023"``).
-            Results published after this date are filtered out.
+            Results published after this date are filtered out. When omitted
+            (and ``doi`` is set), auto-resolved from ``doi_to_publication_date``
+            (defaults to the HF benchmark cache — see ``__init__``).
         source_title : str, optional
             Explicit source title override. When omitted the title is looked
             up from ``doi_to_title``.
@@ -486,6 +598,8 @@ class SciConHarness:
         """
         if not self._connected:
             await self.connect()
+
+        publication_date = publication_date or self._publication_date_for(doi)
 
         log_dir, data_dir = self._setup_dirs(doi)
         logger.info("Log directory: %s", log_dir)
@@ -527,26 +641,41 @@ class SciConHarness:
         token_usage: Optional[Dict[str, Any]] = None
         format_error: Optional[str] = None
 
+        async def _attempt(attempt: int) -> Tuple[str, Dict[str, Any]]:
+            if self._is_deep_research:
+                # Pass data_dir=None to defer saving until after all retries
+                return await self._query_deep_research(
+                    question=question,
+                    doi=doi,
+                    publication_date=publication_date,
+                    source_title=source_title,
+                    log_dir=log_dir,
+                    data_dir=None,
+                )
+            # OpenRouter-only: pin this query's whole tool-calling loop
+            # (all iterations) to one sticky-routing session, so prompt
+            # caching actually has a stable prefix to hit against. Scoped
+            # to (provider, model, doi, attempt, random) so distinct
+            # models/configs/reruns sharing the same DOI never collide —
+            # session_id only affects *routing*, not cache correctness,
+            # but a fresh id per logical conversation keeps runs cleanly
+            # separated for cost attribution (OpenRouter's Activity page
+            # also groups by session_id).
+            if hasattr(self._llm_provider, "set_session_id"):
+                self._llm_provider.set_session_id(
+                    self._build_session_id(doi, attempt)
+                )
+            return await self._mcp_client.process_query(
+                question,
+                conversation_history=None,
+                result_filter=result_filter,
+                return_token_usage=True,
+                domain_filter=df,
+            )
+
         for attempt in range(self.max_format_retries):
             try:
-                if self._is_deep_research:
-                    # Pass data_dir=None to defer saving until after all retries
-                    response, token_usage = await self._query_deep_research(
-                        question=question,
-                        doi=doi,
-                        publication_date=publication_date,
-                        source_title=source_title,
-                        log_dir=log_dir,
-                        data_dir=None,
-                    )
-                else:
-                    response, token_usage = await self._mcp_client.process_query(
-                        question,
-                        conversation_history=None,
-                        result_filter=result_filter,
-                        return_token_usage=True,
-                        domain_filter=df,
-                    )
+                response, token_usage = await _attempt(attempt)
 
                 ok, reason = self._is_well_formatted(response)
                 if ok:
@@ -574,9 +703,81 @@ class SciConHarness:
                     doi, attempt + 1, self.max_format_retries, e, exc_info=True,
                 )
                 if attempt < self.max_format_retries - 1:
+                    # Honor OpenRouter Retry-After (incl. 402 in-flight) with a
+                    # long floor so format retries do not hammer the account.
+                    wait_s = 0.0
+                    try:
+                        from sciconharness.mcp_client.llm_providers.openrouter_provider import (
+                            is_rate_limit_error,
+                            rate_limit_backoff_secs,
+                        )
+                        if is_rate_limit_error(e):
+                            wait_s = rate_limit_backoff_secs(
+                                str(e), attempt=attempt,
+                            )
+                    except Exception:
+                        err_l = str(e).lower()
+                        if (
+                            "429" in err_l
+                            or "rate limit" in err_l
+                            or "in_flight" in err_l
+                            or "in-flight" in err_l
+                        ):
+                            wait_s = 300.0
+                    if wait_s > 0:
+                        logger.warning(
+                            "Backing off %.0fs before retrying %s (rate/in-flight limit)",
+                            wait_s, doi,
+                        )
+                        await asyncio.sleep(wait_s)
                     logger.info("Retrying query for %s...", doi)
                 else:
                     raise  # propagate on final attempt so query_batch can capture it
+
+        # Last resort after max_format_retries malformed responses: retry with
+        # 2x, then 3x the thinking/output budget (e.g. a max-effort reasoning
+        # model that spends the whole cap thinking and emits no text).
+        escalation_attempt = self.max_format_retries
+        for factor in self.THINKING_ESCALATION_FACTORS:
+            if not format_error or self._is_deep_research:
+                break
+            originals = self._scale_output_budget(factor)
+            if not originals:
+                break
+            logger.warning(
+                "Retrying %s with %dx thinking/output budget: %s",
+                doi, factor,
+                {k: (v, getattr(self._llm_provider, k)) for k, v in originals.items()},
+            )
+            try:
+                esc_response, esc_usage = await _attempt(escalation_attempt)
+                ok, reason = self._is_well_formatted(esc_response)
+                response, token_usage = esc_response, dict(esc_usage or {})
+                token_usage["output_budget_escalation"] = {
+                    "factor": factor,
+                    **{k: getattr(self._llm_provider, k) for k in originals},
+                }
+                if ok:
+                    logger.info(
+                        "Response is well-formatted after %dx budget escalation: %s",
+                        factor, reason,
+                    )
+                    format_error = None
+                else:
+                    format_error = (
+                        f"Response not well-formatted after {self.max_format_retries} "
+                        f"attempts plus {factor}x-budget escalation: {reason}"
+                    )
+                    logger.error("%s (%s)", format_error, doi)
+            except Exception as e:
+                logger.error(
+                    "%dx budget-escalation attempt failed for %s: %s",
+                    factor, doi, e, exc_info=True,
+                )
+            finally:
+                for k, v in originals.items():
+                    setattr(self._llm_provider, k, v)
+            escalation_attempt += 1
 
         # ── Save once after all retries ───────────────────────────────────────
         if response:
@@ -664,7 +865,9 @@ class SciConHarness:
         doi_to_question : dict[str, str]
             Mapping ``doi → question``.
         doi_to_date : dict[str, str], optional
-            Mapping ``doi → publication_date``.
+            Mapping ``doi → publication_date``. Missing/omitted entries fall
+            back to ``doi_to_publication_date`` (defaults to the HF benchmark
+            cache — see ``__init__``).
         max_samples : int, optional
             Cap on the number of *remaining* (not already processed) DOIs to
             run.  Useful for smoke tests.
@@ -728,7 +931,7 @@ class SciConHarness:
                 results[doi] = {"response": None, "token_usage": None, "error": "Empty question"}
                 continue
 
-            publication_date = (doi_to_date or {}).get(doi)
+            publication_date = (doi_to_date or {}).get(doi) or self._publication_date_for(doi)
 
             logger.info("=" * 60)
             logger.info("Processing: %s", doi)

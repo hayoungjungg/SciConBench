@@ -1,0 +1,24 @@
+# HuggingFace dataset configuration.
+
+source:
+  # Live SciConBench dataset (config `benchmark`, split `test`)
+  repo_id: hayoungjung/SciConBench
+  config: benchmark
+  split: test
+
+upload:
+  # Same repo/config/split — monthly core+rolling rows are merged in-place
+  repo_id: hayoungjung/SciConBench
+  # Local Parquet file written before upload
+  output: data_track/sciconbench_track.parquet
+  # Destination path inside the HF repo — matches the live benchmark/test shard
+  # (dataset card: path 'benchmark/test-*')
+  path_in_repo: benchmark/test-00000-of-00001.parquet
+
+# Practice-run track. ``scicon-track workflow --trial`` writes here and
+# never overwrites ``benchmark/``. Query/eval still use the live
+# ``benchmark`` source so Cochrane-filter caches stay complete.
+trial:
+  config: trial
+  output: data_track/sciconbench_track_trial.parquet
+  path_in_repo: data/trial/test-00000-of-00001.parquet

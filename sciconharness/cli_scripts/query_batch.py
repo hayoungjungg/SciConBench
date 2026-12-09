@@ -6,7 +6,7 @@ its own directory for logs and results.  Already-processed DOIs are skipped
 automatically so interrupted runs can be resumed safely.
 
 Usage:
-    python -m sciconharness.cli_scripts.query_batch [openai|gemini|claude|perplexity] \\
+    python -m sciconharness.cli_scripts.query_batch [openai|gemini|claude|perplexity|azure|openrouter] \\
         --doi-questions path/to/doi_questions.json \\
         [--doi-dates path/to/doi_dates.json] \\
         --model "gpt-4" \\
@@ -16,7 +16,16 @@ Usage:
         [--no-save-results] \\
         [--temperature 0.2] \\
         [--max-tokens 8192] \\
+        [--base-url https://<resource>.services.ai.azure.com/openai/v1/] \\
         [--filtered-links-json path/to/top_18_filtered_links_from_logs.json]
+
+    Example (OpenRouter — GLM-5.2):
+    python -m sciconharness.cli_scripts.query_batch openrouter \\
+        --model z-ai/glm-5.2 \\
+        --doi-questions data/doi_questions.json \\
+        --doi-dates data/filter_data/doi_dates.json \\
+        --cochrane-titles data/filter_data/cochrane_titles.json \\
+        --enable-tool-calling --enable-filtering
 
     Note: Perplexity has built-in search, so tool calling is disabled automatically.
 
@@ -55,7 +64,7 @@ async def main() -> None:
         "provider",
         nargs="?",
         default="openai",
-        choices=["openai", "gemini", "claude", "perplexity"],
+        choices=["openai", "gemini", "claude", "perplexity", "azure", "openrouter"],
         help="LLM provider (default: openai)",
     )
     parser.add_argument("--model", type=str, required=True, help="Model name")
@@ -75,10 +84,16 @@ async def main() -> None:
                         dest="enable_filtering", help="Disable filtering")
     parser.add_argument("--no-save-results", action="store_true",
                         help="Disable saving results to disk")
+    parser.add_argument("--no-compaction", action="store_false", dest="enable_compaction",
+                        help="Disable context compaction of long tool-calling histories")
+    parser.add_argument("--compaction-free-tokens", type=int,
+                        help="Compact once estimated free context tokens drop below this (default: 32000)")
+    parser.add_argument("--context-limit", type=int,
+                        help="Model context window in tokens (default: discovered via OpenRouter, else 128000)")
     parser.add_argument("--max-format-retries", type=int, default=3,
                         help="Max attempts if response is not well-formatted (default: 3)")
-    parser.add_argument("--min-conclusion-length", type=int, default=20,
-                        help="Min chars inside [[[...]]] to be well-formatted (default: 20)")
+    parser.add_argument("--min-conclusion-length", type=int, default=50,
+                        help="Min chars inside [[[...]]] to be well-formatted (default: 50)")
     parser.add_argument("--log-dir", type=str,
                         help="Custom base log/output directory")
     parser.add_argument("--temperature", type=float,
@@ -151,6 +166,9 @@ async def main() -> None:
         api_version=args.api_version,
         enable_tools=args.enable_tool_calling,
         enable_filtering=args.enable_filtering,
+        enable_compaction=args.enable_compaction,
+        compaction_free_tokens_threshold=args.compaction_free_tokens,
+        context_limit=args.context_limit,
         cochrane_titles=Path(args.cochrane_titles) if args.cochrane_titles else None,
         temperature=args.temperature,
         max_tokens=args.max_tokens,

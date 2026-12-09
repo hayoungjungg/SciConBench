@@ -44,9 +44,20 @@ from typing import Any, Dict, List, Optional, Tuple
 from openai import OpenAI, AzureOpenAI
 from openai import BadRequestError
 from .base import LLMProvider, ContextLengthExceededError
+from .reasoning_discovery import (
+    candidate_openrouter_slugs,
+    discover_reasoning_config,
+    highest_supported_effort,
+)
 from ..prompts import RESEARCH_ASSISTANT_PROMPT
 
 logger = logging.getLogger(__name__)
+
+# Sentinel distinguishing "caller didn't pass reasoning_effort at all" (-> discover
+# the model's highest supported effort) from "caller explicitly passed
+# reasoning_effort=None" (-> send {"effort": None, ...}, letting the API use its
+# own default; some callers rely on this documented passthrough behavior).
+_UNSET = object()
 
 # ============================================================================
 # Helper Functions for Rate Limit Handling
@@ -203,9 +214,10 @@ class OpenAIProvider(LLMProvider):
         api_key: Optional[str] = None, 
         base_url: Optional[str] = None,
         api_version: Optional[str] = None,
-        reasoning_effort: str = "high",
+        reasoning_effort: Optional[str] = _UNSET,
         verbosity: str = "medium",
-        reasoning_summary: str = "auto"
+        reasoning_summary: str = "auto",
+        max_output_tokens: Optional[int] = None,
     ):
         super().__init__(model, api_key)
         
@@ -230,8 +242,30 @@ class OpenAIProvider(LLMProvider):
         # Note: is_gpt51 could be used for model-specific defaults in the future
         
         self.verbosity = verbosity 
-        self.reasoning_summary = reasoning_summary 
-        self.reasoning_effort = reasoning_effort 
+        self.reasoning_summary = reasoning_summary
+        self.max_output_tokens = max_output_tokens
+
+        if reasoning_effort is _UNSET:
+            # Max out reasoning: discover this model's actual highest supported
+            # effort via OpenRouter's GET /models catalog (same discovery
+            # mechanism OpenRouterProvider uses), which mirrors OpenAI's own
+            # native `reasoning.effort` values 1:1 for OpenAI models — no
+            # inference traffic goes through OpenRouter here, we only use its
+            # catalog as a reference. Falls back to "high" (previous hardcoded
+            # default) if discovery is unavailable or the model isn't listed.
+            slugs = candidate_openrouter_slugs(["openai"], model)
+            reasoning_cfg = discover_reasoning_config(slugs)
+            discovered_effort, supports_effort = highest_supported_effort(reasoning_cfg)
+            self.reasoning_effort = discovered_effort if supports_effort else "high"
+            logger.info(
+                "OpenAIProvider reasoning_effort auto-discovered for %s: %s "
+                "(reasoning_cfg=%s)",
+                model, self.reasoning_effort, reasoning_cfg,
+            )
+        else:
+            # Explicit override (including reasoning_effort=None, which is
+            # passed straight through to the API — see call_llm).
+            self.reasoning_effort = reasoning_effort
     
     def format_tools(self, tools: List[Any]) -> List[Dict[str, Any]]:
         """Format tools for OpenAI responses API function calling."""
@@ -307,6 +341,8 @@ class OpenAIProvider(LLMProvider):
                     "tools": tools_to_use,
                     "background": True,
                 }
+                if self.max_output_tokens is not None:
+                    api_params["max_output_tokens"] = self.max_output_tokens
                 # Add max_tool_calls if specified
                 if max_tool_calls is not None:
                     api_params["max_tool_calls"] = max_tool_calls
@@ -499,6 +535,8 @@ class OpenAIProvider(LLMProvider):
         max_retries: int = 3,
         retry_delay: float = 10.0,
         mcp_tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        max_output_tokens: Optional[int] = None,
     ) -> Tuple[Any, Optional[str], List[Dict[str, Any]], Optional[str]]:
         """Call OpenAI responses API with retry logic for timeouts.
         
@@ -513,6 +551,11 @@ class OpenAIProvider(LLMProvider):
             max_retries: Maximum number of retry attempts for timeout errors (default: 3)
             retry_delay: Base delay in seconds between retries, uses exponential backoff (default: 10.0)
             mcp_tools: Optional list of MCP tool configurations (for o4-mini-deep-research)
+            temperature: Sampling temperature. None (default) = not sent, i.e. the API default.
+                Sent only when reasoning is off (effort None/"none"); GPT-5 models reject it
+                otherwise, so it is then dropped with a warning.
+            max_output_tokens: Per-call output cap; overrides self.max_output_tokens. None = use
+                self.max_output_tokens.
         
         Returns:
             Tuple of (response, text_content, tool_calls, reasoning_summary)
@@ -566,17 +609,31 @@ class OpenAIProvider(LLMProvider):
                     attempt + 1, max_retries, timeout_seconds
                 )
                 
+                api_params = {
+                    "instructions": instructions,
+                    "model": self.model,
+                    "input": input_list,
+                    "reasoning": reasoning,
+                    "tools": tools_to_use,
+                    "text": text,
+                }
+                effective_max_output = (max_output_tokens if max_output_tokens is not None
+                                        else self.max_output_tokens)
+                if effective_max_output is not None:
+                    api_params["max_output_tokens"] = effective_max_output
+                if temperature is not None:
+                    if self.reasoning_effort in (None, "none"):
+                        api_params["temperature"] = temperature
+                    elif attempt == 0:
+                        logger.warning(
+                            "temperature=%s not sent: reasoning_effort=%r rejects it",
+                            temperature, self.reasoning_effort,
+                        )
+
                 response = await asyncio.wait_for(
                     loop.run_in_executor(
                         None,
-                        lambda: self.client.responses.create(
-                            instructions=instructions,
-                            model=self.model,
-                            input=input_list,
-                            reasoning=reasoning,
-                            tools=tools_to_use,
-                            text=text,
-                        )
+                        lambda: self.client.responses.create(**api_params)
                     ),
                     timeout=timeout_seconds
                 )

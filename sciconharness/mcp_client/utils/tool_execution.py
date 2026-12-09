@@ -325,8 +325,11 @@ class ToolExecutor:
                 break
             
             # If API returns fewer results than requested, it means there are no more results available
-            # Stop pagination in this case (works for both first and subsequent pages)
-            if len(page_organic) < requested_num_results:
+            # Stop pagination in this case (works for both first and subsequent pages).
+            # Results the server dropped (unresolvable Google goto links, see
+            # serper_apis.search_serper) still count toward the page size here.
+            raw_page_count = len(page_organic) + int(page_result.get("unresolvedLinksDropped") or 0)
+            if raw_page_count < requested_num_results:
                 logger.info("Page %d returned %d results (less than requested %d), stopping pagination (have %d/%d filtered results)", 
                           page, len(page_organic), requested_num_results, len(all_filtered_items), requested_num_results)
                 total_fetched += len(page_organic)

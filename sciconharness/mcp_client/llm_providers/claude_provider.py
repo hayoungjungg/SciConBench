@@ -24,9 +24,22 @@ except ImportError:
     AZURE_IDENTITY_AVAILABLE = False
 
 from .base import LLMProvider, ContextLengthExceededError
+
+CLAUDE_REQUEST_TIMEOUT = 3600.0
+from .reasoning_discovery import (
+    anthropic_effort_ratio,
+    candidate_openrouter_slugs,
+    discover_reasoning_config,
+    highest_supported_effort,
+)
 from ..prompts import RESEARCH_ASSISTANT_PROMPT
 
 logger = logging.getLogger(__name__)
+
+# Sentinel distinguishing "caller didn't pass adaptive_effort at all" (-> discover
+# the model's highest supported effort, same mechanism used for thinking_budget_tokens
+# below) from "caller explicitly passed a specific adaptive_effort" (-> respect it as-is).
+_UNSET = object()
 
 
 def _get_tool_attr(tool: Any, attr: str, default: Any = None) -> Any:
@@ -52,13 +65,13 @@ class ClaudeProvider(LLMProvider):
         azure_ad_token_provider: Optional[Any] = None,
         temperature: Optional[float] = None,
         max_tokens: int = 8192,    # maximum *output* token per turn
-        thinking_budget_tokens: int = 4096,  # budget for extended thinking (doubled from 2048)
+        thinking_budget_tokens: Optional[int] = None,  # budget for extended thinking; None -> auto-discover (see below)
         # Extended thinking configuration.
         # - "enabled": fixed budget (budget_tokens)
         # - "adaptive": dynamic budget/usage (effort)
         # - "disabled": no extended thinking; temperature (if provided) is used normally
         thinking_mode: str = "enabled",
-        adaptive_effort: str = "high",
+        adaptive_effort: str = _UNSET,
     ):
         """
         Initialize Claude provider.
@@ -72,10 +85,15 @@ class ClaudeProvider(LLMProvider):
             azure_ad_token_provider: Azure AD token provider for Foundry authentication
             temperature: Sampling temperature (0.0 to 1.0). Default: None (disabled when thinking is enabled).
             max_tokens: Maximum number of tokens to generate. Default: 8192.
-            thinking_budget_tokens: Budget for extended thinking. Default: 4096 (4x minimum). Must be less than max_tokens.
-                Set to 4x the minimum (1024) to provide ample tokens for reasoning and tool calling.
+            thinking_budget_tokens: Budget for extended thinking. Must be less than max_tokens.
+                Default: None, which auto-discovers this model's highest reasoning effort via
+                OpenRouter's GET /models catalog (same mechanism OpenRouterProvider uses) and
+                scales the budget accordingly (capped at 80% of max_tokens to leave headroom for
+                the final answer + tool calls); falls back to a flat 4096 if no data is found for
+                the model (this is the case for claude-sonnet-4-5 today).
             thinking_mode: Extended thinking mode: "enabled" (fixed budget), "adaptive" (dynamic), or "disabled".
-            adaptive_effort: Adaptive thinking effort: "low", "medium", or "high".
+            adaptive_effort: Adaptive thinking effort sent via the Messages API's
+                ``output_config.effort`` field — one of "low", "medium", "high"
         """
         super().__init__(model, api_key)
         
@@ -90,15 +108,56 @@ class ClaudeProvider(LLMProvider):
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.thinking_mode = thinking_mode
-        self.adaptive_effort = adaptive_effort
         
         # Validate thinking configuration.
         self.thinking_mode = str(self.thinking_mode or "enabled").lower()
         if self.thinking_mode not in {"enabled", "adaptive", "disabled"}:
             raise ValueError('thinking_mode must be one of {"enabled","adaptive","disabled"}')
-        self.adaptive_effort = str(self.adaptive_effort or "high").lower()
-        if self.adaptive_effort not in {"low", "medium", "high"}:
-            raise ValueError('adaptive_effort must be one of {"low","medium","high"}')
+
+        # Discover this model's highest supported reasoning effort once via
+        # OpenRouter's GET /models catalog (same mechanism OpenRouterProvider
+        # uses) — reused below both to pick a maxed-out `adaptive_effort` for
+        # adaptive thinking (native `output_config.effort`) and, when
+        # `thinking_budget_tokens` isn't explicitly passed, to size the fixed
+        # thinking budget for "enabled" mode. No inference traffic goes
+        # through OpenRouter, we only use its catalog as a reference.
+        slugs = candidate_openrouter_slugs(["anthropic"], model)
+        reasoning_cfg = discover_reasoning_config(slugs)
+        discovered_effort, supports_effort = highest_supported_effort(reasoning_cfg)
+
+        if adaptive_effort is _UNSET:
+            self.adaptive_effort = discovered_effort if supports_effort else "high"
+            logger.info(
+                "ClaudeProvider adaptive_effort auto-discovered for %s: %s "
+                "(reasoning_cfg=%s)",
+                model, self.adaptive_effort, reasoning_cfg,
+            )
+        else:
+            self.adaptive_effort = str(adaptive_effort or "high").lower()
+        if self.adaptive_effort not in {"low", "medium", "high", "xhigh", "max"}:
+            raise ValueError(
+                'adaptive_effort must be one of {"low","medium","high","xhigh","max"}'
+            )
+
+        if thinking_budget_tokens is None:
+            if supports_effort:
+                ratio = min(anthropic_effort_ratio(discovered_effort), 0.8)
+                thinking_budget_tokens = max(1024, int(max_tokens * ratio))
+                logger.info(
+                    "ClaudeProvider thinking_budget_tokens auto-discovered for %s: "
+                    "effort=%s ratio=%.2f -> budget=%d tokens of max_tokens=%d "
+                    "(reasoning_cfg=%s)",
+                    model, discovered_effort, ratio, thinking_budget_tokens, max_tokens, reasoning_cfg,
+                )
+            else:
+                # No OpenRouter effort data for this model (true today for
+                # claude-sonnet-4-5) — keep the previous hardcoded default.
+                thinking_budget_tokens = 4096
+                logger.debug(
+                    "No OpenRouter reasoning config found for %s; using default "
+                    "thinking_budget_tokens=4096.",
+                    model,
+                )
 
         # Store requested thinking budget. Do not cap by constructor max_tokens here:
         # per-call max_tokens (e.g. from the judge runner --max-tokens) can be larger and is applied in call_llm().
@@ -119,7 +178,9 @@ class ClaudeProvider(LLMProvider):
                     "or provide api_key parameter."
                 )
             # base_url and resource are mutually exclusive - prefer resource if available (recommended for Azure Foundry)
-            foundry_kwargs = {"api_key": api_key}
+            # An explicit timeout lifts the SDK's refusal of non-streaming
+            # requests with max_tokens above ~21k (see _calculate_nonstreaming_timeout).
+            foundry_kwargs = {"api_key": api_key, "timeout": CLAUDE_REQUEST_TIMEOUT}
             if resource:
                 foundry_kwargs["resource"] = resource
             elif base_url:
@@ -136,7 +197,7 @@ class ClaudeProvider(LLMProvider):
                     "Anthropic API key required. Set ANTHROPIC_API_KEY environment variable "
                     "or provide api_key parameter."
                 )
-            self.client = anthropic.Anthropic(api_key=api_key)
+            self.client = anthropic.Anthropic(api_key=api_key, timeout=CLAUDE_REQUEST_TIMEOUT)
     
     def format_tools(self, tools: List[Any]) -> List[Dict[str, Any]]:
         """
@@ -364,9 +425,13 @@ class ClaudeProvider(LLMProvider):
                                         preserved_block[key] = value
                                 content_blocks.append(preserved_block)
                 
-                # Add tool use blocks if present (before text content)
-                # According to Anthropic docs: "If thinking is enabled, the final assistant turn must start with a thinking block."
-                # The order should be: thinking blocks -> tool_use blocks -> text content
+                # Replay blocks in the order Claude emits them: thinking -> text -> tool_use.
+                if content:
+                    content_blocks.append({
+                        "type": "text",
+                        "text": content
+                    })
+
                 for tool_call in tool_calls:
                     # Handle both OpenAI format and Claude format
                     if "function" in tool_call:
@@ -396,15 +461,6 @@ class ClaudeProvider(LLMProvider):
                             "name": tool_call.get("name", ""),
                             "input": tool_call.get("input", {}),
                         })
-                
-                # Add text content if present (after tool use blocks)
-                # Note: When tool calls are present, text content typically comes in a later assistant message
-                # after tool results are provided, but we handle it here for completeness.
-                if content:
-                    content_blocks.append({
-                        "type": "text",
-                        "text": content
-                    })
                 
                 if content_blocks:
                     claude_messages.append({
@@ -542,6 +598,21 @@ class ClaudeProvider(LLMProvider):
         """
         # Convert messages to Claude format
         claude_messages, system_message = self._convert_messages_to_claude_format(messages)
+
+        # Newer models reject a conversation that ends on an assistant turn
+        # ("does not support assistant message prefill").
+        if claude_messages and claude_messages[-1].get("role") == "assistant":
+            tail = []
+            for m in claude_messages[-4:]:
+                c = m.get("content")
+                kinds = [b.get("type") for b in c if isinstance(b, dict)] if isinstance(c, list) else ["text"]
+                tail.append(f"{m.get('role')}:{kinds}")
+            logger.warning(
+                "Conversation ends with an assistant message (would be rejected as prefill); "
+                "appending a user continue turn. Last %d message(s): %s (source messages: %d)",
+                len(tail), " | ".join(tail), len(messages),
+            )
+            claude_messages.append({"role": "user", "content": "Continue."})
         
         # Use RESEARCH_ASSISTANT_PROMPT as system message if no system message is present
         if not system_message:
@@ -600,8 +671,9 @@ class ClaudeProvider(LLMProvider):
                 "budget_tokens": thinking_budget,
             }
         elif self.thinking_mode == "adaptive":
-            # Adaptive thinking: model decides when/how much to think. API does not accept "effort" (extra inputs not permitted).
+            # Adaptive thinking: model decides when/how much to think. 
             kwargs["thinking"] = {"type": "adaptive"}
+            kwargs["output_config"] = {"effort": self.adaptive_effort}
         else:
             # thinking_mode == "disabled": do not set kwargs["thinking"].
             pass
@@ -647,11 +719,32 @@ class ClaudeProvider(LLMProvider):
                 )
                 kwargs_retry = dict(kwargs)
                 kwargs_retry["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+                kwargs_retry.pop("output_config", None)  # only valid alongside adaptive thinking
+                response = await loop.run_in_executor(None, lambda: self.client.messages.create(**kwargs_retry))
+            elif (
+                self.thinking_mode == "enabled"
+                and '"thinking.type.enabled" is not supported' in err_msg
+            ):
+                # Newer models (e.g. claude-opus-5) only support adaptive
+                # thinking — fixed budget_tokens is rejected outright. Retry
+                # once with adaptive so callers don't have to special-case by
+                # model; mirrors the opposite fallback above.
+                logger.warning(
+                    "Fixed-budget thinking not supported for model %s; retrying with "
+                    "thinking_mode='adaptive' (output_config.effort=%s).",
+                    self.model, self.adaptive_effort,
+                )
+                kwargs_retry = dict(kwargs)
+                kwargs_retry["thinking"] = {"type": "adaptive"}
+                kwargs_retry["output_config"] = {"effort": self.adaptive_effort}
                 response = await loop.run_in_executor(None, lambda: self.client.messages.create(**kwargs_retry))
             else:
                 # Handle context length errors
                 error_msg = str(e)
-                if 'context_length_exceeded' in error_msg.lower() or 'maximum context length' in error_msg.lower():
+                if any(
+                    marker in error_msg.lower()
+                    for marker in ("context_length_exceeded", "maximum context length", "prompt is too long")
+                ):
                     logger.warning(
                         "Context length exceeded for model %s. Messages: %d, Tools: %d",
                         self.model, len(messages), len(tools) if tools else 0
@@ -745,6 +838,21 @@ class ClaudeProvider(LLMProvider):
                     },
                 })
         
+        stop_reason = getattr(response, "stop_reason", None)
+        usage = getattr(response, "usage", None)
+        output_tokens = getattr(usage, "output_tokens", None) if usage else None
+        logger.info(
+            "Claude stop_reason=%s output_tokens=%s max_tokens=%d",
+            stop_reason, output_tokens, output_max_tokens,
+        )
+        if not text_content and not tool_calls:
+            logger.warning(
+                "Claude returned no text and no tool calls: stop_reason=%s output_tokens=%s "
+                "max_tokens=%d thinking_blocks=%d stop_details=%s",
+                stop_reason, output_tokens, output_max_tokens, len(thinking_blocks),
+                getattr(response, "stop_details", None),
+            )
+
         # Store thinking blocks in response object for preservation
         if thinking_blocks:
             response.thinking_blocks = thinking_blocks

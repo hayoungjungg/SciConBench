@@ -11,7 +11,13 @@ from google import genai
 from google.genai import types
 
 from ..prompts import RESEARCH_ASSISTANT_PROMPT
-from .base import LLMProvider
+from .base import ContextLengthExceededError, LLMProvider
+from .reasoning_discovery import (
+    candidate_openrouter_slugs,
+    discover_reasoning_config,
+    gemini_thinking_level_for_effort,
+    highest_supported_effort,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +78,30 @@ class GeminiProvider(LLMProvider):
         self.seed = seed
         self.max_output_tokens = max_output_tokens
         self.thinking_budget_tokens = thinking_budget_tokens
-        self.thinking_level = thinking_level or types.ThinkingLevel.HIGH
+
+        if thinking_level is None:
+            # Max out reasoning: discover this model's highest supported
+            # effort via OpenRouter's GET /models catalog (same mechanism
+            # OpenRouterProvider uses) and map it to Gemini's native
+            # `thinking_level` enum — no inference traffic goes through
+            # OpenRouter, we only use its catalog as a reference. Gemini has
+            # no tier above HIGH today (OpenRouter maps "xhigh"/"max" down to
+            # it too), so this mainly future-proofs against Google adding a
+            # higher tier later; falls back to the previous hardcoded HIGH
+            # default if discovery is unavailable or the model isn't listed.
+            slugs = candidate_openrouter_slugs(["google"], model)
+            reasoning_cfg = discover_reasoning_config(slugs)
+            discovered_effort, supports_effort = highest_supported_effort(reasoning_cfg)
+            mapped_level = (
+                gemini_thinking_level_for_effort(discovered_effort) if supports_effort else None
+            )
+            thinking_level = mapped_level or "HIGH"
+            logger.info(
+                "GeminiProvider thinking_level auto-discovered for %s: %s "
+                "(reasoning_cfg=%s)",
+                model, thinking_level, reasoning_cfg,
+            )
+        self.thinking_level = thinking_level
      
         # Try to get API key first (simpler option)
         api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -401,6 +430,10 @@ class GeminiProvider(LLMProvider):
                     logger.error(f"Attempt: {attempt + 1}/{max_retries}")
                     logger.error("=" * 80)
                     print("Error:", e)
+                    if "exceeds the maximum number of tokens" in error_msg.lower():
+                        raise ContextLengthExceededError(
+                            f"Input exceeds context window for model {self.model}. Messages: {len(messages)}"
+                        ) from e
                     raise e
         
         # If we exhausted retries without success, raise the last exception
@@ -546,7 +579,7 @@ class GeminiProvider(LLMProvider):
                     if thought_signature is None and hasattr(part, 'thought_signature') and part.thought_signature:
                         thought_signature = part.thought_signature
         
-        return None, text_content, tool_calls, None
+        return response, text_content, tool_calls, None
     
     def format_tool_response_message(
         self, tool_call_id: str, tool_name: str, tool_result: str, thought_signature: Optional[str] = None
