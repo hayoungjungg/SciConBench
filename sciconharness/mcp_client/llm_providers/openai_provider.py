@@ -535,6 +535,8 @@ class OpenAIProvider(LLMProvider):
         max_retries: int = 3,
         retry_delay: float = 10.0,
         mcp_tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        max_output_tokens: Optional[int] = None,
     ) -> Tuple[Any, Optional[str], List[Dict[str, Any]], Optional[str]]:
         """Call OpenAI responses API with retry logic for timeouts.
         
@@ -549,6 +551,11 @@ class OpenAIProvider(LLMProvider):
             max_retries: Maximum number of retry attempts for timeout errors (default: 3)
             retry_delay: Base delay in seconds between retries, uses exponential backoff (default: 10.0)
             mcp_tools: Optional list of MCP tool configurations (for o4-mini-deep-research)
+            temperature: Sampling temperature. None (default) = not sent, i.e. the API default.
+                Sent only when reasoning is off (effort None/"none"); GPT-5 models reject it
+                otherwise, so it is then dropped with a warning.
+            max_output_tokens: Per-call output cap; overrides self.max_output_tokens. None = use
+                self.max_output_tokens.
         
         Returns:
             Tuple of (response, text_content, tool_calls, reasoning_summary)
@@ -610,8 +617,18 @@ class OpenAIProvider(LLMProvider):
                     "tools": tools_to_use,
                     "text": text,
                 }
-                if self.max_output_tokens is not None:
-                    api_params["max_output_tokens"] = self.max_output_tokens
+                effective_max_output = (max_output_tokens if max_output_tokens is not None
+                                        else self.max_output_tokens)
+                if effective_max_output is not None:
+                    api_params["max_output_tokens"] = effective_max_output
+                if temperature is not None:
+                    if self.reasoning_effort in (None, "none"):
+                        api_params["temperature"] = temperature
+                    elif attempt == 0:
+                        logger.warning(
+                            "temperature=%s not sent: reasoning_effort=%r rejects it",
+                            temperature, self.reasoning_effort,
+                        )
 
                 response = await asyncio.wait_for(
                     loop.run_in_executor(
