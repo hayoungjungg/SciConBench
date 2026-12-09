@@ -243,9 +243,13 @@ class OpenAIResponsesJudge(_BaseModelJudge):
         provider_messages = [{"role": "user", "content": combined_user_content}]
 
         async def _call() -> Tuple[str, Dict[str, int]]:
+            # Forward the analyzer's temperature / max_tokens (previously dropped, so every
+            # GPT-5 judge ran at the API default T=1.0 with no output cap). None = not sent.
             response, text_content, _tool_calls, _reasoning_summary = await self._provider.call_llm(
                 messages=provider_messages,
                 tools=None,
+                temperature=temperature,
+                max_output_tokens=max_tokens,
             )
             content = (text_content or "").strip()
             return content, self._extract_token_usage(response)
