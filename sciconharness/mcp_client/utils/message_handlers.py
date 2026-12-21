@@ -47,7 +47,9 @@ class MessageHandler:
         query_filter = CochraneResultFilter(
             title_filter_list=base_title_filter_list,
             source_title=base_source_title,
-            publication_date=pub_date_str
+            publication_date=pub_date_str,
+            target_doi=getattr(base_filter, 'target_doi', None),
+            abstract_fingerprint=getattr(base_filter, 'abstract_fingerprint', None),
         )
         
         # Copy filtered_tools from base filter

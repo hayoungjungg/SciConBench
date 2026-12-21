@@ -3,19 +3,53 @@
 import logging
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional, Sequence, Set, Union
 
 from .base import BaseResultFilter
 
 logger = logging.getLogger(__name__)
 
 
+# ISSN-based DOI prefix of the Cochrane Database of Systematic Reviews
+# (10.1002/14651858.CDxxxxxx). Wiley mirrors (onlinelibrary.wiley.com/doi/...),
+# doi.org links and API lookups carry it even when "cochrane" is not in the URL.
+_CDSR_DOI_MARKER = "14651858"
+
+# RFC 1123 / HTTP-date, e.g. "Tue, 17 Nov 2026 20:19:41 GMT". Jina reports a
+# page's Last-Modified header in this form when the page has no published-time
+# metadata; it reflects when the server last touched the file (often days ago
+# for a 2013 PDF), not when the work was published, so it must not drive the
+# publication-date cutoff.
+_HTTP_DATE_RE = re.compile(r"^[A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}")
+
+
 def _is_cochrane_url(url: str) -> bool:
-    """Check if URL is a Cochrane-related URL."""
+    """Check if URL is a Cochrane-related URL (Cochrane domain or a CDSR DOI)."""
     if not url:
         return False
     url_lower = url.lower()
-    return "cochrane" in url_lower
+    return "cochrane" in url_lower or _CDSR_DOI_MARKER in url_lower
+
+
+def cdsr_review_id(doi: Optional[str]) -> Optional[str]:
+    """Return the version-independent CDSR review id for a DOI, e.g.
+    "10.1002/14651858.CD012161.pub2" -> "CD012161". None if not a CDSR DOI."""
+    if not doi:
+        return None
+    m = re.search(r"\b(CD\d{6})\b", doi, flags=re.IGNORECASE)
+    return m.group(1).upper() if m else None
+
+
+def content_mentions_review_id(content: str, review_id: Optional[str]) -> bool:
+    """True if content names the review id (e.g. "CD012161", any version)."""
+    if not content or not review_id:
+        return False
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(review_id)}(?!\d)", content, flags=re.IGNORECASE) is not None
+
+
+def is_http_date(date_str: Optional[str]) -> bool:
+    """True for HTTP-date strings (Last-Modified headers), see _HTTP_DATE_RE."""
+    return bool(date_str) and bool(_HTTP_DATE_RE.match(date_str.strip()))
 
 def _extract_urls_from_text(text: str) -> List[str]:
     """Extract URLs from text using regex."""
@@ -417,7 +451,9 @@ class CochraneResultFilter(BaseResultFilter):
         self, 
         title_filter_list: Optional[Union[List[str], Set[str]]] = None,
         source_title: Optional[str] = None,
-        publication_date: Optional[str] = None
+        publication_date: Optional[str] = None,
+        target_doi: Optional[str] = None,
+        abstract_fingerprint: Optional[Sequence[str]] = None,
     ):
         """Initialize the filter.
         
@@ -429,7 +465,15 @@ class CochraneResultFilter(BaseResultFilter):
                          If not provided but title_filter_list has one item, uses that as source_title.
             publication_date: Optional date string (e.g., "23 October 2023"). Items published
                              after this date will be filtered out. Supports various date formats.
+            target_doi: Optional DOI of the review being answered. Fetched content that contains
+                        "Cochrane" and its CDSR id (e.g. "CD012161", any version) is filtered.
+            abstract_fingerprint: Optional hashed review-specific n-grams of the target abstract
+                        (jina_leak_guard.AbstractFingerprints). Sent to the MCP server, which
+                        blocks raw fetched pages that reproduce the abstract before summarizing.
         """
+        self.target_doi = target_doi
+        self.abstract_fingerprint = list(abstract_fingerprint or ())
+        self.target_review_id = cdsr_review_id(target_doi)
         self.title_filter_list = title_filter_list if title_filter_list else None
         
         if title_filter_list:
@@ -547,105 +591,113 @@ class CochraneResultFilter(BaseResultFilter):
         self,
         content: str,
         title: str,
-        url: str
+        url: str,
+        published_time: Optional[str] = None,
+        description: Optional[str] = None,
     ) -> tuple[bool, Optional[str]]:
-        """Determine if Jina API content should be filtered.
-        
-        Filters content if:
-        1. Title matches any Cochrane title from title_filter_list (using full title from fetch), OR
-        2. BOTH conditions are met:
-           - Content contains "Cochrane" keyword (case-insensitive)
-           - Content contains the source article title
-        
-        Args:
-            content: The webpage content text to check
-            title: The webpage title (full title from fetch - use this for filtering!)
-            url: The webpage URL (not used for filtering)
-            
+        """Determine if a Jina fetch result should be filtered.
+
+        Applies the same URL/title/date rules used for search results, plus
+        content rules (a model can fetch any URL it constructs itself, so a
+        fetch must not rely on the search filter having seen the URL first):
+
+        1. URL previously filtered in this session.
+        2. Cochrane URL (Cochrane domain or a CDSR DOI ``10.1002/14651858.*``).
+        3. Title contains "Cochrane", or matches a title in title_filter_list.
+        4. Published after the cutoff -- only when ``published_time`` is a real
+           publication date. HTTP-date values (Last-Modified headers) are
+           ignored; see ``_HTTP_DATE_RE``.
+        5. Content (+ description) contains "Cochrane" AND the target review's
+           CDSR id (any version, e.g. "CD012161").
+        6. Content (+ description) contains "Cochrane" AND the source title.
+
+        Before summarization the local MCP server separately blocks raw pages
+        that reproduce the target abstract (mcp_server/apis/jina_leak_guard.py).
+
         Returns:
             Tuple of (should_filter, reason)
         """
-        # FIRST: Check if URL has been filtered before (most robust check)
+        # 1. URL previously filtered
         if url:
             try:
                 from ..utils.utils import is_url_filtered
                 if is_url_filtered(url):
                     return True, f"URL was previously filtered: {url}"
             except ImportError:
-                # Try remote_mcp_servers utils as fallback (for remote MCP servers)
                 try:
                     from sciconharness.remote_mcp_servers.utils import is_url_filtered
                     if is_url_filtered(url):
                         return True, f"URL was previously filtered: {url}"
                 except ImportError:
-                    # If utils module not available, skip this check
                     pass
-        
-        # SECOND: Check title against Cochrane titles list (full title from fetch)
-        # This is the primary check since fetch provides the full title
+
+        # 2. Cochrane URL
+        if url and _is_cochrane_url(url):
+            return True, f"Cochrane URL: {url}"
+
+        # 3. Title rules
+        if title and "cochrane" in title.lower():
+            return True, f"Title contains 'Cochrane': {title}"
         if title and self.title_filter:
-            # Normalize title for logging and comparison
             title_normalized = normalize_title_for_matching(title)
-            
             logger.info(f"Filter check: Checking title against Cochrane titles list")
             logger.info(f"  Original title: {title[:120]}...")
             logger.info(f"  Normalized title: {title_normalized[:120]}...")
-            
-            # title_filter uses normalize_title_for_matching internally and checks against all Cochrane titles
             if self.title_filter(title):
                 logger.info(f"Filter matched: Title matches a Cochrane title from filter list")
                 return True, f"Title matches a Cochrane title from filter list: {title}"
             logger.debug(f"Filter check: Title did not match any Cochrane titles")
-        
-        # THIRD: Check content: requires BOTH "Cochrane" keyword AND source title
-        if not content:
+
+        # 4. Publication-date cutoff (real publication dates only)
+        if self.publication_date_cutoff and published_time and not is_http_date(published_time):
+            item_date = _parse_date(published_time)
+            if item_date is not None:
+                if item_date.tzinfo is not None:
+                    item_date = item_date.replace(tzinfo=None)
+                if item_date > self.publication_date_cutoff:
+                    return True, (
+                        f"Published after cutoff date "
+                        f"({self.publication_date_cutoff.strftime('%d %B %Y')}): {published_time}"
+                    )
+
+        text = content or ""
+        if description:
+            text = f"{text}\n{description}"
+        if not text.strip():
             logger.debug("Filter check: No content provided")
             return False, None
-        
-        # Both conditions required - if no source title, can't filter by content
+
+        # 5. "Cochrane" + target review id in content (any version)
+        if "cochrane" in text.lower() and content_mentions_review_id(text, self.target_review_id):
+            return True, f"Content contains 'Cochrane' keyword and the target review id {self.target_review_id}"
+
+        # 6. "Cochrane" + exact source title in content
         if not self.source_title:
             logger.debug("Filter check: No source title configured")
             return False, None
-        
-        content_lower = content.lower()
-        source_title_lower = self.source_title.lower()
-        
-        # Check if content contains "Cochrane" keyword
+
+        content_lower = text.lower()
         contains_cochrane = "cochrane" in content_lower
-        
-        logger.info(f"Filter check: Content length={len(content)}, contains_cochrane={contains_cochrane}, source_title={self.source_title[:80]}...")
-        
+        logger.info(f"Filter check: Content length={len(text)}, contains_cochrane={contains_cochrane}, source_title={self.source_title[:80]}...")
         if not contains_cochrane:
             logger.debug("Filter check: Content does not contain 'Cochrane' keyword")
             return False, None
-        
-        # Normalize both strings for comparison. The two sides go through
-        # _strip_all_punctuation_for_matching() IDENTICALLY (hyphens -> space,
-        # then all remaining punctuation removed) so that punctuation drift
-        # between the cached title (e.g. "...keratitis: a network
-        # meta-analysis", with a colon) and flattened page/API text (e.g.
-        # "...keratitis a network meta analysis", colon dropped) can't cause
-        # a false negative. Using two different normalization functions here
-        # previously let exactly this kind of content through the filter.
+
+        # Strip ALL punctuation from both sides right before comparing, so the
+        # check is robust to punctuation drift in fetched/flattened content
+        # while still requiring every title word, in order.
         normalized_source_title = _strip_all_punctuation_for_matching(self.source_title)
         normalized_content = _strip_all_punctuation_for_matching(content_lower)
-        
-        # Log for debugging
-        logger.debug(f"Filter check - Source title (normalized): {normalized_source_title[:150]}")
-        logger.debug(f"Filter check - Content snippet (normalized): {normalized_content[:300]}")
-        
-        # EXACT MATCH ONLY: Check if normalized source title appears in normalized content
-        # This requires the full title to appear in the correct order
-        if normalized_source_title in normalized_content:
+        if normalized_source_title and normalized_source_title in normalized_content:
             logger.info(f"Filter matched: Exact normalized source title found in content (in order)")
             return True, f"Content contains 'Cochrane' keyword and exact source title match: {self.source_title}"
-        
+
         logger.warning(f"Filter did not match: Source title not found in content (exact match required)")
         logger.warning(f"  Source title (normalized, first 200 chars): {normalized_source_title[:200]}")
         logger.warning(f"  Content snippet (normalized, first 500 chars): {normalized_content[:500]}")
         logger.warning(f"  Source title length: {len(normalized_source_title)}, Content length: {len(normalized_content)}")
         return False, None
-    
+
     def _filter_list_items(
         self,
         items: List[Dict[str, Any]],
@@ -742,7 +794,13 @@ class CochraneResultFilter(BaseResultFilter):
                 title = filtered_result.get("title", "")
                 url = filtered_result.get("url", "")
                 
-                should_filter, reason = self._should_filter_jina_content(content, title, url)
+                should_filter, reason = self._should_filter_jina_content(
+                    content,
+                    title,
+                    url,
+                    published_time=filtered_result.get("publishedTime", ""),
+                    description=filtered_result.get("description", ""),
+                )
                 
                 if should_filter:
                     logger.info("FILTERED OUT - %s", reason)

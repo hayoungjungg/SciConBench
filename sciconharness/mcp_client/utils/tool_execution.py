@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..filters.base import BaseResultFilter
 from ..llm_providers.base import LLMProvider
+from .internal_tool_args import apply_internal_tool_args
 from .utils import (
     cap_year_parameter,
     count_tokens,
@@ -198,6 +199,14 @@ class ToolExecutor:
                     parsed_args["year"] = cap_year_parameter(existing_year, cutoff_year)
                     logger.debug("Calling tool: %s with args: %s", tool_name, parsed_args)
             
+            # Never let the model supply client-only arguments, then set them
+            # (jina filter_context drives the server's pre-summary leak check).
+            apply_internal_tool_args(
+                tool_name,
+                parsed_args,
+                result_filter if self.enable_filtering else None,
+            )
+
             # Execute tool and get result
             tool_result = await self._execute_tool_with_filtering(
                 tool_name, parsed_args, result_filter

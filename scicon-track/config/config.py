@@ -40,7 +40,7 @@ class DataCollectionConfig(BaseModel):
 
 
 class QueryBatchConfig(BaseModel):
-    """Models evaluated each bimonthly harness run.
+    """Models evaluated each quarterly harness run.
 
     All providers in ``default_models`` are considered each run. Add or
     remove entries there to control which models are benchmarked. Each
@@ -67,7 +67,7 @@ class QueryBatchConfig(BaseModel):
     rolling_panel_months: int = 3
     # Calendar months (1–12, by run date) in which stages 9–12 (query, response
     # facts, precision, recall) run. Stages 1–8 run every month regardless.
-    query_run_months: list[int] = [2, 4, 6, 8, 10, 12]
+    query_run_months: list[int] = [3, 6, 9, 12]
     # Models whose stored responses are never graded or shown on the dashboard.
     excluded_models: list[str] = []
     # Per-model DOIs the model abstains on (refused every attempt). They are

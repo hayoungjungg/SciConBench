@@ -9,7 +9,7 @@ Query in an off month:          python scicon-track/run_workflow.py --once --for
 The core set must be created once via ``scicon-track init-core-set`` before
 any monthly run. After a full rolling year it advances one cohort per month.
 Ingest, facts, and HuggingFace upload run monthly; querying and scoring run
-only in ``query_run_months`` (bimonthly). Each query run evaluates that core
+only in ``query_run_months`` (quarterly). Each query run evaluates that core
 plus the latest configured rolling cohorts; each model queries a DOI at most
 once. Adding a model to query_batch_config.yaml is
 enough — the next run evaluates it on that bounded universe.
@@ -834,6 +834,11 @@ async def _run_provider_lane(
     # Put mcp_client.log (and related harness logs) next to result.json:
     # data_track/results/<run_month>/<model>_tools_filter/<doi_safe>/
     results_log_root = path_cfg.data_dir / "results" / run_month
+    # Per-fetch target-abstract overlap scores from the MCP server's
+    # pre-summary leak check (inherited via env at server launch); used to
+    # re-validate jina_leak_guard.OVERLAP_THRESHOLD after each run.
+    results_log_root.mkdir(parents=True, exist_ok=True)
+    os.environ["LEAK_GUARD_SCORE_LOG"] = str(results_log_root / "leak_guard_scores.jsonl")
 
     for provider, model in lane_models:
         dois = _pending_dois_for_model(
@@ -873,6 +878,9 @@ async def _run_provider_lane(
             enable_filtering=use_filter,
             cochrane_titles=all_titles,
             doi_to_title=doi_to_title,
+            # Every review abstract: the harness blocks fetched pages that
+            # reproduce the target's review-specific wording (jina_leak_guard).
+            doi_to_abstract={d: r.get("reference_text") or "" for d, r in reviews.items()},
             save_results=False,
             log_dir=results_log_root,
             # Response quality-check retry: re-query up to this many times if
@@ -1640,7 +1648,7 @@ def sciconbench_track_pipeline(
     """End-to-end monthly pipeline.
 
     Stages 1–8 run every month. Stages 9–12 run only when the run date falls
-    in ``query_run_months`` (bimonthly: Oct, Dec, Feb, ...), or with
+    in ``query_run_months`` (quarterly: Mar, Jun, Sep, Dec), or with
     ``trial`` / ``force_query``.
 
     Stages:
@@ -1867,7 +1875,7 @@ def sciconbench_track_pipeline(
 
         if not run_queries:
             skip_note = (
-                f"bimonthly query cadence; run month {run_month_now} not in "
+                f"quarterly query cadence; run month {run_month_now} not in "
                 f"query_run_months={query_cfg.query_run_months}"
             )
             for stage in (

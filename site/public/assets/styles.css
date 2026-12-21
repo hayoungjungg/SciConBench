@@ -1153,6 +1153,18 @@ code, pre { font-family: var(--mono); font-size: 0.86em; }
 
 .chart { width: 100%; }
 .chart--badged { overflow-x: auto; }
+/* Keep the trend chart's sideways scrollbar visible (overlay scrollbars hide
+   it), so readers can tell that more evaluation runs are off-screen. */
+.chart--badged { scrollbar-width: thin; scrollbar-color: var(--line) transparent; padding-bottom: 6px; }
+.chart--badged::-webkit-scrollbar { height: 8px; }
+.chart--badged::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+.chart--badged::-webkit-scrollbar-track { background: transparent; }
+.chart-frame { position: relative; }
+.chart-frame > .chart-sticky-axis { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; }
+.chart-frame > .chart-sticky-axis .chart-sticky-axis-bg { fill: var(--bg-card); }
+.chart-frame > .chart-sticky-axis text { font-family: var(--sans); font-size: 10px; fill: var(--text-faint); }
+.chart-scroll-hint { margin: 0 0 6px; font-size: 11.5px; color: var(--text-faint); text-align: right; }
+.chart-scroll-hint[hidden] { display: none; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 .chart .axis-line { stroke: var(--line); stroke-width: 1; }
 .chart .grid-line { stroke: var(--line-soft); stroke-width: 1; }

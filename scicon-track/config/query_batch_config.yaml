@@ -28,10 +28,11 @@ rolling_panel_months: 3
 
 # The pipeline runs monthly (ingest, facts, HF upload), but model querying and
 # scoring (stages 9–12) run only when the run date falls in one of these
-# calendar months: Oct → Dec → Feb → ... Each query run evaluates the two
-# cohorts closed since the previous one, both inside the 3-month window.
+# calendar months: Mar → Jun → Sep → Dec (quarterly since the Dec 2026
+# release; bimonthly Oct–Dec 2026). Each query run evaluates the three
+# cohorts closed since the previous one, exactly the 3-month window.
 # Override for a one-off run with `--force-query`.
-query_run_months: [2, 4, 6, 8, 10, 12]
+query_run_months: [3, 6, 9, 12]
 
 # Models whose stored responses are never graded (stages 10–12) or shown on
 # the dashboard, e.g. a model replaced before its responses were scored.

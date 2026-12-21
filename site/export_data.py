@@ -114,6 +114,11 @@ DISPLAY_NAMES = {
 # were backfilled over earlier cohorts under earlier run months; those rows
 # are folded into a single cumulative point at the release that added them,
 # rather than drawn as points from before the model was on the roster.
+# Trend-chart points use the core set plus the rolling cohorts published in
+# this many months up to each run month. Matches rolling_panel_months in
+# scicon-track/config (the window each quarterly run evaluates).
+ROLLING_WINDOW_MONTHS = 3
+
 SERIES_DEBUT = {
     "gpt-6.1-sol": "2026-09",
     "gpt-6.2-sol": "2026-11",
@@ -994,51 +999,57 @@ def build_series(
 ) -> list[dict[str, Any]]:
     """Per-model time series of F1 across run months, for the trend chart.
 
-    The blended ``All`` view is cumulative: each point combines the full core
-    set with every rolling cohort evaluated by that model through that month.
-    Individual panel views remain unchanged, so ``Rolling`` still compares
-    each monthly cohort on its own.
+    Every point uses the same population in all three views: the full core
+    set plus the rolling cohorts published in the ROLLING_WINDOW_MONTHS
+    months up to that run month (Sep-Nov for Nov 2026). ``All`` is exactly
+    ``Core`` + ``Rolling``, and a model added in a later run is compared on
+    the same reviews as the continuing models (its backfilled cohorts count
+    only when they fall inside the window).
     """
     by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for entry in entries:
         by_model[entry["model"]].append(entry)
 
+    def window_start(run_month: str) -> str:
+        """First cohort month (YYYY-MM) inside the window ending at run_month."""
+        year, month = map(int, run_month.split("-"))
+        index = year * 12 + (month - 1) - (ROLLING_WINDOW_MONTHS - 1)
+        return f"{index // 12:04d}-{index % 12 + 1:02d}"
+
     series = []
     for model, rows in by_model.items():
         rows.sort(key=lambda e: e["run_month"])
         points = []
-        rolling_so_far: list[dict[str, Any]] = []
         debut = SERIES_DEBUT.get(model)
         folded = False
+        # Cohort buckets are keyed by (model, provider, cohort month); match
+        # on model only, in case one model's rows carry two provider names.
+        model_cohorts = [
+            (cohort_month, bucket)
+            for (m, _prov, cohort_month), bucket in rolling_cohorts.items()
+            if m == model
+        ]
         for r in rows:
-            panels = r.get("panels") or {}
-            if rolling := panels.get("rolling"):
-                rolling_so_far.append(rolling)
+            panels = dict(r.get("panels") or {})
+            # Points before a model joined the roster fold into its debut point.
             if debut and r["run_month"] < debut:
                 folded = True
                 continue
 
-            cumulative_panels: dict[str, Any] = {}
-            if core := panels.get("core"):
-                cumulative_panels["core"] = core
-            if rolling_so_far:
-                cumulative_panels["rolling"] = {
-                    "precision": _weighted_metric(rolling_so_far, "precision"),
-                    "recall": _weighted_metric(rolling_so_far, "recall"),
-                    "f1": _weighted_metric(rolling_so_far, "f1"),
-                    "reviews": sum(int(p.get("reviews") or 0) for p in rolling_so_far),
-                    "responses": sum(int(p.get("responses") or 0) for p in rolling_so_far),
-                    "graded": sum(int(p.get("graded") or 0) for p in rolling_so_far),
+            start = window_start(r["run_month"])
+            window = [b for cm, b in model_cohorts if start <= cm <= r["run_month"]]
+            panels.pop("rolling", None)
+            if window:
+                panels["rolling"] = {
+                    "precision": _weighted_metric(window, "precision"),
+                    "recall": _weighted_metric(window, "recall"),
+                    "f1": _weighted_metric(window, "f1"),
+                    "reviews": sum(int(b.get("reviews") or 0) for b in window),
+                    "responses": sum(int(b.get("responses") or 0) for b in window),
+                    "graded": sum(int(b.get("graded") or 0) for b in window),
                 }
-
+            cumulative_panels = {k: panels[k] for k in ("core", "rolling") if k in panels}
             cumulative_slices = list(cumulative_panels.values())
-            # A folded debut month's run-month rolling bucket also holds
-            # backfilled earlier cohorts; show only that month's cohort.
-            if folded:
-                panels = {k: v for k, v in panels.items() if k != "rolling"}
-                cohort = rolling_cohorts.get((model, r["provider"], r["run_month"]))
-                if cohort:
-                    panels["rolling"] = cohort
             points.append({
                 "backfilled": folded,
                 "month": r["run_month"],

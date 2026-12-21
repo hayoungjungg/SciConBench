@@ -601,8 +601,8 @@
     if (showsPaper) {
       notes.push(
         "\u00b9 Preprint results use a fixed N=268 subset published after the latest model knowledge " +
-        'cutoff (Gemini 3 Pro, Jan 31, 2025); later models were evaluated on the same subset for comparability. <span class="axis-break-key" role="img" ' +
-        'aria-label="Axis break"></span> marks the longer gap to July 2026; subsequent intervals are monthly through September 2026 and two months thereafter.'
+        'cutoff (Gemini 3 Pro, Jan 31, 2025); later models (e.g., Kimi K3) were evaluated on the same subset for comparability.<br><span class="axis-break-key" role="img" ' +
+        'aria-label="Axis break"></span> marks the longer gap to July 2026; intervals are then monthly through Sep 2026, bimonthly to Nov 2026, and quarterly after.'
       );
     }
     notes.push(
@@ -634,6 +634,15 @@
       frontier: true,
       labelOrder: [PAPER_LABEL].concat(monthLabels),
       leadingGapLabel: PAPER_LABEL,
+    });
+    // The chart widens by a fixed step per evaluation run, so once runs outgrow
+    // the card it scrolls sideways. Open on the newest runs (the right edge)
+    // and show the scroll hint only while something is off-screen.
+    requestAnimationFrame(() => {
+      const overflow = mount.scrollWidth - mount.clientWidth;
+      mount.scrollLeft = Math.max(0, overflow);
+      const hint = $("trend-scroll-hint");
+      if (hint) hint.hidden = overflow <= 1;
     });
     const downloadBtn = document.getElementById("trend-download");
     if (downloadBtn) downloadBtn.disabled = false;

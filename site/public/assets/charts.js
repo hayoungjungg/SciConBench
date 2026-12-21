@@ -430,9 +430,13 @@
       left: 46,
     };
     const IDEAL_COL_STEP = 200;
+    // Room past the last column for its end labels (model names, the month
+    // tick). Without it they clip at the right edge once the chart is wide
+    // enough to scroll sideways.
+    const TRAIL_GUTTER = 90;
     const W = Math.max(
       860,
-      pad.left + 80 + Math.max(0, labels.length - 1) * IDEAL_COL_STEP + pad.right
+      pad.left + 80 + Math.max(0, labels.length - 1) * IDEAL_COL_STEP + pad.right + TRAIL_GUTTER
     );
     const H = opts.height;
     const innerH = H - pad.top - pad.bottom;
@@ -795,6 +799,37 @@
     }
 
     mount.appendChild(svg);
+
+    // A chart wider than its card scrolls sideways (the svg is drawn 1:1 in
+    // px). Overlay a copy of the y-axis tick labels on a frame around the
+    // scroller, outside it so it stays put, to keep the scale readable next to
+    // the newest runs. (Kept out of the scroller on purpose: a sticky child
+    // there distorts the scroll range in some browsers.)
+    let frame = mount.parentNode;
+    if (!frame.classList.contains("chart-frame")) {
+      frame = document.createElement("div");
+      frame.className = "chart-frame";
+      mount.parentNode.insertBefore(frame, mount);
+      frame.appendChild(mount);
+    }
+    Array.from(frame.children)
+      .filter((n) => n.classList && n.classList.contains("chart-sticky-axis"))
+      .forEach((n) => n.remove());
+    if (W > 860) {
+      const axis = el("svg", {
+        class: "chart-sticky-axis", viewBox: `0 0 ${pad.left} ${H}`, "aria-hidden": "true",
+      });
+      axis.style.width = `${pad.left}px`;
+      axis.style.height = `${H}px`;
+      axis.appendChild(el("rect", { class: "chart-sticky-axis-bg", x: 0, y: 0, width: pad.left, height: H }));
+      niceTicks(lo, hi, opts.tickCount).forEach((t) => {
+        if (t < lo || t > hi) return;
+        axis.appendChild(
+          el("text", { x: pad.left - 10, y: y(t) + 3.5, "text-anchor": "end" }, opts.tick ? opts.tick(t) : t.toFixed(2))
+        );
+      });
+      frame.appendChild(axis);
+    }
   }
 
   /* ---------------------------------------------------------------- *
@@ -937,7 +972,7 @@
   }
 
   function downloadChartPng(mount, filename) {
-    const svg = mount && mount.querySelector("svg");
+    const svg = mount && mount.querySelector("svg:not(.chart-sticky-axis)");
     if (!svg) return Promise.reject(new Error("No chart to download"));
 
     const clone = svg.cloneNode(true);

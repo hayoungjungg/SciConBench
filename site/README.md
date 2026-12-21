@@ -32,7 +32,7 @@ somewhere else.
 ## Refreshing after a run
 
 The pipeline runs on the 1st of each month; model querying and judging run
-only every other month (`query_run_months`, default Oct/Dec/Feb/…) and finish
+only every third month (`query_run_months`, default Mar/Jun/Sep/Dec) and finish
 hours later, so the site should be regenerated once grading has landed:
 
 ```bash

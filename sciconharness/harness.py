@@ -191,6 +191,7 @@ class SciConHarness:
         cochrane_titles: Optional[Union[List[str], Path]] = None,
         doi_to_title: Optional[Dict[str, str]] = None,
         doi_to_publication_date: Optional[Dict[str, str]] = None,
+        doi_to_abstract: Optional[Dict[str, str]] = None,
         # LLM hyperparameters
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
@@ -318,6 +319,13 @@ class SciConHarness:
             self._doi_to_title = doi_to_title or {}
             self._doi_to_publication_date = doi_to_publication_date or {}
 
+        # ── Abstract fingerprints for the pre-summarization fetch check ─────
+        # Optional: without abstracts the MCP server skips that check.
+        self._abstract_fingerprints = None
+        if enable_filtering and doi_to_abstract:
+            from sciconharness.mcp_server.apis.jina_leak_guard import AbstractFingerprints
+            self._abstract_fingerprints = AbstractFingerprints(doi_to_abstract)
+
     # ── async context manager ────────────────────────────────────────────────
 
     async def __aenter__(self) -> "SciConHarness":
@@ -371,6 +379,10 @@ class SciConHarness:
             title_filter_list=self.cochrane_titles or None,
             source_title=resolved_title,
             publication_date=publication_date,
+            target_doi=doi,
+            abstract_fingerprint=(
+                self._abstract_fingerprints.for_doi(doi) if self._abstract_fingerprints else None
+            ),
         )
 
     def _setup_dirs(self, doi: Optional[str]) -> Tuple[Path, Optional[Path]]:

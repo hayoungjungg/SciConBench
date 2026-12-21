@@ -14,6 +14,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from .filters.base import BaseResultFilter
+from .utils.internal_tool_args import hide_internal_tool_args
 from .llm_providers.base import ContextLengthExceededError, LLMProvider
 from .utils.compaction import (
     DEFAULT_FREE_TOKENS_THRESHOLD,
@@ -168,6 +169,11 @@ class MCPClient:
         self.available_tools = [
             tool for tool in all_tools if tool.name in self.allowed_tools
         ]
+        # Hide client-only arguments (e.g. jina_fetch_webpage_content's
+        # filter_context) from the schema the model sees; ToolExecutor sets
+        # them on every call.
+        for tool in self.available_tools:
+            hide_internal_tool_args(tool)
         
         tool_names = [tool.name for tool in self.available_tools]
         logger.info("Connected to MCP server")

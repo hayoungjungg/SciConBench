@@ -50,7 +50,7 @@ def workflow(once, max_dois, batch_size, rolling_month, trial, providers, force_
 
     Requires a core set created once via `scicon-track init-core-set`.
     Stages 1–8 run every month; stages 9–11 run only in query_run_months
-    (bimonthly: Oct, Dec, Feb, ...) unless --trial or --force-query.
+    (quarterly: Mar, Jun, Sep, Dec) unless --trial or --force-query.
 
     Pipeline stages (all idempotent):
 

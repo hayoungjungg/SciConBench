@@ -32,7 +32,7 @@
     } catch (_) {}
   })();
 </script>
-<link rel="stylesheet" href="assets/styles.css?v=202610041545" />
+<link rel="stylesheet" href="assets/styles.css?v=202612031650" />
 </head>
 <body>
 <div class="grain" aria-hidden="true"></div>
@@ -184,6 +184,7 @@
         </div>
       </div>
       <div class="card card--chart">
+        <p class="chart-scroll-hint" id="trend-scroll-hint" hidden>&larr; Scroll sideways to see earlier evaluation runs</p>
         <div id="trend-chart" class="chart chart--badged" role="img" aria-label="Model score over evaluation runs"></div>
         <p class="chart-footnote" id="trend-footnote"></p>
         <div class="chart-actions">
@@ -269,7 +270,7 @@
         </p>
         <p>
           This longitudinal dashboard tracks frontier AI agents’ scientific conclusion synthesis
-          over time. Every two months, we evaluate the latest model from seven leading labs alongside
+          over time. Every three months, we evaluate the latest model from seven leading labs alongside
           three fixed controls on a stable <strong>core set</strong> and <strong>rolling
           panels</strong> of newly published reviews. Agents use <strong>SciConHarness</strong>
           to search the web, find papers, and browse pages while blocking the target review and
@@ -294,7 +295,8 @@
           <div class="card card--chart">
             <h3 class="card-title">Evaluation set size over time.</h3>
             <p class="chart-context">
-              Fixed core set plus all rolling panels included each month.
+              Core set plus rolling panels added monthly.
+              Each evaluation uses the core set and latest three panels.
             </p>
             <div id="growth-chart" class="chart" role="img" aria-label="Evaluation set size by cohort month"></div>
             <div class="legend legend--static">
@@ -528,7 +530,7 @@
 
 </main>
 
-<script src="assets/charts.js?v=202610041842"></script>
-<script src="assets/app.js?v=202610041545"></script>
+<script src="assets/charts.js?v=202612031650"></script>
+<script src="assets/app.js?v=202612031825"></script>
 </body>
 </html>

@@ -58,6 +58,7 @@ from .apis.serper_apis import (
     fetch_webpage_content,
     search_serper,
 )
+from .apis.jina_leak_guard import build_prefilter
 from .apis.jina_apis import (
     JinaWebpageResponse,
     fetch_webpage_content_jina,
@@ -197,6 +198,7 @@ def serper_google_webpage_search(
 def jina_fetch_webpage_content(
     webpage_url: Annotated[str, "The URL of the webpage to fetch."],
     timeout: Annotated[int, "Request timeout in seconds"] = 30,
+    filter_context: Annotated[str, "Internal; set by the client."] = "",
 ) -> JinaWebpageResponse:
     """
     Fetch the full content of a webpage using Jina Reader API with timeout support.
@@ -218,7 +220,14 @@ def jina_fetch_webpage_content(
         - success: Boolean indicating if the fetch was successful
         - error: Error message if fetch failed
     """
-    result = fetch_webpage_content_jina(url=webpage_url, timeout=timeout)
+    # filter_context is hidden from the model and set by the client on every
+    # call; it enables leak checks on the raw page BEFORE summarization
+    # (see apis/jina_leak_guard.py).
+    result = fetch_webpage_content_jina(
+        url=webpage_url,
+        timeout=timeout,
+        should_filter_callback=build_prefilter(filter_context),
+    )
     return result
 
 if __name__ == "__main__":
