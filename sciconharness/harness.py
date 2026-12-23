@@ -210,6 +210,8 @@ class SciConHarness:
             temperature=temperature,
             max_tokens=max_tokens,
         )
+        # The "no tool calls" note is only for runs configured to answer without tools.
+        self._llm_provider.no_tools_note = not self.enable_tools
 
         # ── build MCP client (not needed for deep-research) ──────────────────
         if not self._is_deep_research:
