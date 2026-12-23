@@ -538,6 +538,7 @@ class OpenAIProvider(LLMProvider):
         mcp_tools: Optional[List[Dict[str, Any]]] = None,
         temperature: Optional[float] = None,
         max_output_tokens: Optional[int] = None,
+        instructions: Optional[str] = None,
     ) -> Tuple[Any, Optional[str], List[Dict[str, Any]], Optional[str]]:
         """Call OpenAI responses API with retry logic for timeouts.
         
@@ -557,6 +558,9 @@ class OpenAIProvider(LLMProvider):
                 otherwise, so it is then dropped with a warning.
             max_output_tokens: Per-call output cap; overrides self.max_output_tokens. None = use
                 self.max_output_tokens.
+            instructions: System prompt to send exactly as given, in place of
+                RESEARCH_ASSISTANT_PROMPT and the no-tools note. None (default) keeps that
+                default; the data_labeling judges pass their own system prompt here.
         
         Returns:
             Tuple of (response, text_content, tool_calls, reasoning_summary)
@@ -584,12 +588,13 @@ class OpenAIProvider(LLMProvider):
             # Format regular function tools
             tools_to_use = self.format_tools(tools)
         
-        # If tools are not available, explicitly instruct the model to answer directly.
+        # In runs configured without tools, explicitly instruct the model to answer directly.
         # Keep this aligned with ClaudeProvider and GeminiProvider's no-tools instruction wording.
-        instructions = RESEARCH_ASSISTANT_PROMPT
-        if not tools_to_use:
-            no_tools_instruction = "\n\nIMPORTANT: Tool calls are NOT available. Do NOT attempt to make any function calls or tool calls. Answer the question directly using only your knowledge and reasoning."
-            instructions = instructions + no_tools_instruction
+        if instructions is None:
+            instructions = RESEARCH_ASSISTANT_PROMPT
+            if not tools_to_use and self.no_tools_note:
+                no_tools_instruction = "\n\nIMPORTANT: Tool calls are NOT available. Do NOT attempt to make any function calls or tool calls. Answer the question directly using only your knowledge and reasoning."
+                instructions = instructions + no_tools_instruction
         
         # Calculate input size for logging
         input_size = len(json.dumps(input_list)) if input_list else 0

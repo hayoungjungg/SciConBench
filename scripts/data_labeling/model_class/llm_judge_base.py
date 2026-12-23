@@ -107,21 +107,18 @@ class _BaseModelJudge(LLMJudgeBase):
     """
 
     @staticmethod
-    def _split_system_and_user_messages(messages: List[Dict[str, str]]) -> tuple[str, str]:
-        system_parts: List[str] = []
-        user_parts: List[str] = []
-        for msg in messages:
-            role = msg.get("role")
-            content = msg.get("content") or ""
-            if role == "system":
-                if content.strip():
-                    system_parts.append(content.strip())
-            elif role == "user":
-                if content.strip():
-                    user_parts.append(content.strip())
-        system_prompt = "\n\n".join(system_parts).strip()
-        user_prompt = "\n\n".join(user_parts).strip()
-        return system_prompt, user_prompt
+    def _judge_instructions(messages: List[Dict[str, str]]) -> tuple[Optional[str], List[Dict[str, str]]]:
+        """Split the judge's messages into its system prompt and the rest of the conversation.
+
+        The system prompt is passed to the provider as ``instructions``, so it is sent as the
+        system prompt exactly as written, without the harness's RESEARCH_ASSISTANT_PROMPT or
+        no-tools note. None (no system message) keeps the provider's default.
+        """
+        system = "\n\n".join(
+            (m.get("content") or "").strip() for m in messages
+            if m.get("role") == "system" and (m.get("content") or "").strip()
+        )
+        return (system or None), [m for m in messages if m.get("role") != "system"]
 
     @staticmethod
     def _extract_token_usage(response: Any) -> Dict[str, int]:
@@ -236,11 +233,9 @@ class OpenAIResponsesJudge(_BaseModelJudge):
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> Tuple[str, Dict[str, int]]:
-        # In your OpenAIProvider implementation, system messages aren't forwarded as separate roles.
-        # So we fold system+user into a single user content message.
-        system_prompt, user_prompt = self._split_system_and_user_messages(messages)
-        combined_user_content = "\n\n".join([p for p in [system_prompt, user_prompt] if p]).strip()
-        provider_messages = [{"role": "user", "content": combined_user_content}]
+        # The judge's system prompt goes in as the request's ``instructions`` (replacing the
+        # harness's RESEARCH_ASSISTANT_PROMPT); user/assistant turns stay in order.
+        instructions, provider_messages = self._judge_instructions(messages)
 
         async def _call() -> Tuple[str, Dict[str, int]]:
             # Forward the analyzer's temperature / max_tokens (previously dropped, so every
@@ -250,6 +245,7 @@ class OpenAIResponsesJudge(_BaseModelJudge):
                 tools=None,
                 temperature=temperature,
                 max_output_tokens=max_tokens,
+                instructions=instructions,
             )
             content = (text_content or "").strip()
             return content, self._extract_token_usage(response)
@@ -336,10 +332,12 @@ class ClaudeJudge(_BaseModelJudge):
         self._provider.temperature = float(temperature) if (self._thinking_mode == "disabled" and temperature is not None) else None
 
         async def _call() -> Tuple[str, Dict[str, int]]:
+            instructions, convo = self._judge_instructions(messages)
             response, text_content, _tool_calls, _reasoning_summary = await self._provider.call_llm(
-                messages=messages,
+                messages=convo,
                 tools=None,
                 max_tokens=max_tokens,
+                instructions=instructions,
             )
             content = (text_content or "").strip()
             return content, self._extract_token_usage(response)
@@ -395,9 +393,11 @@ class GeminiJudge(_BaseModelJudge):
         self._provider.temperature = float(effective_temp) if effective_temp is not None else None
 
         async def _call() -> Tuple[str, Dict[str, int]]:
+            instructions, convo = self._judge_instructions(messages)
             _response, text_content, _tool_calls, _reasoning_summary = await self._provider.call_llm(
-                messages=messages,
+                messages=convo,
                 tools=None,
+                instructions=instructions,
             )
             content = (text_content or "").strip()
             # Preserve earlier behavior: GeminiJudge returns zeros for token usage.

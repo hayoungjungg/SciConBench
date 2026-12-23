@@ -582,6 +582,7 @@ class ClaudeProvider(LLMProvider):
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
         max_tokens: Optional[int] = None,
+        instructions: Optional[str] = None,
     ) -> Tuple[Any, Optional[str], List[Dict[str, Any]], Optional[str]]:
         """
         Call Claude API with messages and optional tools.
@@ -590,6 +591,9 @@ class ClaudeProvider(LLMProvider):
             messages: Conversation history in standard format
             tools: Optional list of tools in Claude format
             max_tokens: Maximum tokens to generate (default: uses self.max_tokens from __init__)
+            instructions: System prompt to send exactly as given, in place of
+                RESEARCH_ASSISTANT_PROMPT and the no-tools note. None (default) keeps that
+                default; the data_labeling judges pass their own system prompt here.
         
         Returns:
             Tuple of (response, text_content, tool_calls, reasoning_summary)
@@ -616,13 +620,16 @@ class ClaudeProvider(LLMProvider):
             )
             claude_messages.append({"role": "user", "content": "Continue."})
         
+        if instructions is not None:
+            # Caller-supplied system prompt, sent as is (no default, no no-tools note).
+            system_message = instructions
         # Use RESEARCH_ASSISTANT_PROMPT as system message if no system message is present
-        if not system_message:
+        elif not system_message:
             system_message = RESEARCH_ASSISTANT_PROMPT
 
-        # If tools are not available, explicitly instruct the model to answer directly.
+        # In runs configured without tools, explicitly instruct the model to answer directly.
         # Keep this aligned with GeminiProvider's no-tools instruction wording.
-        if not tools:
+        if not tools and instructions is None and self.no_tools_note:
             no_tools_instruction = "\n\nIMPORTANT: Tool calls are NOT available. Do NOT attempt to make any function calls or tool calls. Answer the question directly using only your knowledge and reasoning."
             system_message = system_message + no_tools_instruction
         

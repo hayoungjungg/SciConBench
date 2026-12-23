@@ -13,7 +13,7 @@ top-level ``instructions`` vs. an injected ``system`` message), but the
 end-to-end contract matches ``OpenAIProvider`` exactly:
 
 - Same ``RESEARCH_ASSISTANT_PROMPT`` system prompt, plus the same "tool calls
-  are NOT available" fallback wording when no tools are supplied.
+  are NOT available" note in runs configured without tools (``no_tools_note``).
 - Same tool-call loop shape: no ``format_multiple_tool_response_message`` is
   defined, so ``MCPClient`` executes/feeds back tool results one-by-one
   exactly like it does for ``OpenAIProvider`` (Chat Completions expects one
@@ -490,7 +490,7 @@ class AzureChatCompletionsProvider(LLMProvider):
                 tools_to_use = self.format_tools(tools)
 
         # Same no-tools instruction wording as ClaudeProvider / GeminiProvider / OpenAIProvider.
-        if not tools_to_use:
+        if not tools_to_use and self.no_tools_note:
             no_tools = (
                 "\n\nIMPORTANT: Tool calls are NOT available. Do NOT attempt to "
                 "make any function calls or tool calls. Answer the question "

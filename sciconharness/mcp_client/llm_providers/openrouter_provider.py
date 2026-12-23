@@ -19,7 +19,7 @@ provider reuses the same message-preparation and tool-loop logic. The
 end-to-end contract also matches ``OpenAIProvider``:
 
 - Same ``RESEARCH_ASSISTANT_PROMPT`` system prompt, plus the same "tool calls
-  are NOT available" fallback wording when no tools are supplied.
+  are NOT available" note in runs configured without tools (``no_tools_note``).
 - Same tool-call loop shape: no ``format_multiple_tool_response_message`` is
   defined, so ``MCPClient`` executes/feeds back tool results one-by-one.
 - Same retry/error contract: rate-limit detection + backoff, timeout retry
@@ -651,7 +651,7 @@ class OpenRouterProvider(LLMProvider):
                 tools_to_use = self.format_tools(tools)
 
         # Same no-tools instruction wording as ClaudeProvider / GeminiProvider / OpenAIProvider / AzureChatCompletionsProvider.
-        if not tools_to_use:
+        if not tools_to_use and self.no_tools_note:
             no_tools = (
                 "\n\nIMPORTANT: Tool calls are NOT available. Do NOT attempt to "
                 "make any function calls or tool calls. Answer the question "

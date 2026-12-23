@@ -153,6 +153,7 @@ class GeminiProvider(LLMProvider):
         tools: Optional[List[Dict[str, Any]]] = None,
         max_retries: int = 3,
         retry_delay: float = 10.0,
+        instructions: Optional[str] = None,
     ) -> Tuple[Any, Optional[str], List[Dict[str, Any]], Optional[str]]:
         """
         Call Gemini API using the new google.genai package.
@@ -167,21 +168,25 @@ class GeminiProvider(LLMProvider):
             tools: Optional list of tools - can be MCP session objects or tool dictionaries
             max_retries: Maximum number of retry attempts for rate limit errors (default: 3)
             retry_delay: Base delay in seconds between retries, uses exponential backoff (default: 10.0)
+            instructions: System prompt to send exactly as given, in place of
+                RESEARCH_ASSISTANT_PROMPT and the no-tools note. None (default) keeps that
+                default; the data_labeling judges pass their own system prompt here.
             
         Returns:
             Tuple of (response, text_content, tool_calls, reasoning_summary)
         """
         # Convert messages to Content format for new API
         contents: List[types.Content] = []
-        system_instruction_list = [RESEARCH_ASSISTANT_PROMPT]  # Always include RESEARCH_ASSISTANT_PROMPT
+        # RESEARCH_ASSISTANT_PROMPT first, unless the caller supplies its own instructions
+        system_instruction_list = [RESEARCH_ASSISTANT_PROMPT] if instructions is None else [instructions]
         
         for msg in messages:
             role = msg["role"]
             if role == "system":
                 # Append additional system messages to the system_instruction list
-                # RESEARCH_ASSISTANT_PROMPT is always first
+                # RESEARCH_ASSISTANT_PROMPT is always first; caller instructions replace both
                 system_content = msg["content"]
-                if system_content and system_content != RESEARCH_ASSISTANT_PROMPT:
+                if instructions is None and system_content and system_content != RESEARCH_ASSISTANT_PROMPT:
                     system_instruction_list.append(system_content)
             elif role == "assistant":
                 # Handle assistant messages - could contain tool calls with thought signatures
@@ -362,8 +367,8 @@ class GeminiProvider(LLMProvider):
             else:
                 # Mixed or MCP session objects - pass directly
                 config_kwargs["tools"] = tool_list
-        else:
-            # When tools are disabled, explicitly tell the model not to use tool calls
+        elif instructions is None and self.no_tools_note:
+            # In runs configured without tools, explicitly tell the model not to use tool calls
             # This prevents the model from trying to make function calls when none are available
             # which would result in MALFORMED_FUNCTION_CALL errors
             no_tools_instruction = "\n\nIMPORTANT: Tool calls are NOT available. Do NOT attempt to make any function calls or tool calls. Answer the question directly using only your knowledge and reasoning."
@@ -375,7 +380,7 @@ class GeminiProvider(LLMProvider):
                 # Append to the last system instruction
                 system_instruction_list[-1] = system_instruction_list[-1] + no_tools_instruction
         
-        # Always set system_instruction as a list (RESEARCH_ASSISTANT_PROMPT is always included)
+        # Always set system_instruction as a list (RESEARCH_ASSISTANT_PROMPT unless instructions given)
         config_kwargs["system_instruction"] = system_instruction_list
         
         config = types.GenerateContentConfig(**config_kwargs)
