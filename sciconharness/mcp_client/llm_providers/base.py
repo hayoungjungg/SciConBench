@@ -19,6 +19,12 @@ class LLMProvider(ABC):
     - Make API calls with function calling support
     - Extract tool calls and text from responses
     """
+
+    # Append the "Tool calls are NOT available" note to the system prompt of tool-less calls.
+    # SciConHarness turns this on only for runs configured without tools (enable_tools=False);
+    # it stays off for tool-enabled runs (including compaction and the forced final answer)
+    # and for providers used outside the harness, such as the data_labeling judges.
+    no_tools_note: bool = False
     
     def __init__(self, model: str, api_key: Optional[str] = None):
         """
